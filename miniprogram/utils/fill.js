@@ -170,4 +170,118 @@ function tintMask(mask, color, makeCanvas) {
   return out;
 }
 
-module.exports = { floodFill, isPointInMask, tintMask };
+// ============================================================
+// 套索填充（lasso fill）—— 与 web 端 utils/canvas.ts 的 lassoFill 同构
+//
+// 与油漆桶（漫水，靠线条自然围合）不同：用户圈一个套索，把"套索内且被线条
+// 完全封闭"的区域填上颜色。套索只是选区，不是墙——套索本身不封闭也合法，
+// 封闭性由线条决定：
+//   掩码 = 套索内 且 与画布边缘不连通的 非墙区域
+// 所以：线条围合的封闭块 -> 填充；线条断口/开放区域（连通到套索边缘外）-> 不填。
+// 与油漆桶共用 buildUnderlay 的"墙"（屏幕上实际可见的线条）。
+// 步骤（点列与 underlay 完全同空间，内部不做任何缩放）：
+//  1) 把套索画成实心多边形（fill 抗锯齿天然覆盖套索内所有像素），采样 alpha 得"套索内"位图；
+//  2) 在 underlay 上二值化墙 + 1px 膨胀（弥合 ≤2px 线条缺口，与 floodFill 同参数）；
+//  3) 从画布边缘 flood"外部"：非墙且与边缘连通的像素 = 外部（背景/开放区域）；
+//  4) 掩码 = 套索内 && 非墙 && 非外部（再补 1px halo，与 floodFill 一致消白缝）。
+// @param {Canvas} underlay 墨线合成图（透明底，线条墙），与 points 同尺寸/同坐标
+// @param {Array<[number,number]>} points 套索点列（underlay 像素坐标）
+// @param {Function} makeCanvas 返回与 underlay 同尺寸的离屏画布
+// @returns {{ok:true, canvas}|{ok:false, reason:'empty'|'nothing'|'oob'}}
+//   empty=套索太小（<3 点或无面积）  nothing=套索内没有被线条封闭的区域  oob=画布异常
+// ============================================================
+function lassoFill(underlay, points, makeCanvas) {
+  const w = underlay.width;
+  const h = underlay.height;
+  const src = underlay.getContext('2d');
+  if (!src || w === 0 || h === 0) return { ok: false, reason: 'oob' };
+  if (!points || points.length < 3) return { ok: false, reason: 'empty' };
+
+  // 1) 套索内位图：同尺寸画布上实心填充套索多边形（不缩放），采样 alpha
+  const lasso = makeCanvas();
+  const lctx = lasso.getContext('2d');
+  if (!lctx) return { ok: false, reason: 'oob' };
+  lctx.clearRect(0, 0, w, h);
+  lctx.beginPath();
+  lctx.moveTo(points[0][0], points[0][1]);
+  for (let i = 1; i < points.length; i++) lctx.lineTo(points[i][0], points[i][1]);
+  lctx.closePath();
+  lctx.fillStyle = '#fff';
+  lctx.fill();
+  const lassoData = lctx.getImageData(0, 0, w, h).data;
+  const inLasso = new Uint8Array(w * h);
+  let lassoPx = 0;
+  for (let i = 0; i < w * h; i++) {
+    if (lassoData[i * 4 + 3] > 0) { inLasso[i] = 1; lassoPx++; }
+  }
+  if (lassoPx === 0) return { ok: false, reason: 'empty' };
+
+  // 2) 墙（与 floodFill 同参数）
+  const baseWall = binarizeWall(src.getImageData(0, 0, w, h));
+  const wall = dilateWall(baseWall, w, h, WALL_DILATE);
+
+  // 3) 从画布边缘 flood 出"外部"：非墙且与边缘连通的像素
+  const outside = new Uint8Array(w * h);
+  const extStack = [];
+  for (let x = 0; x < w; x++) {
+    for (const y of [0, h - 1]) {
+      const p = y * w + x;
+      if (!wall[p] && !outside[p]) { outside[p] = 1; extStack.push(p); }
+    }
+  }
+  for (let y = 0; y < h; y++) {
+    for (const x of [0, w - 1]) {
+      const p = y * w + x;
+      if (!wall[p] && !outside[p]) { outside[p] = 1; extStack.push(p); }
+    }
+  }
+  while (extStack.length > 0) {
+    const p = extStack.pop();
+    const x = p % w;
+    const y = (p - x) / w;
+    if (x > 0) { const q = p - 1; if (!wall[q] && !outside[q]) { outside[q] = 1; extStack.push(q); } }
+    if (x < w - 1) { const q = p + 1; if (!wall[q] && !outside[q]) { outside[q] = 1; extStack.push(q); } }
+    if (y > 0) { const q = p - w; if (!wall[q] && !outside[q]) { outside[q] = 1; extStack.push(q); } }
+    if (y < h - 1) { const q = p + w; if (!wall[q] && !outside[q]) { outside[q] = 1; extStack.push(q); } }
+  }
+
+  // 4) 掩码 = 套索内 && 非墙 && 非外部（再补 1px halo）。
+  //    halo 只能读"基础掩码"这个冻结输入，绝不能读正在写的输出 od——
+  //    单遍左→右、上→下扫描里若读 od，一个已置位像素会把右/下邻居级联点亮，
+  //    整行整列被连锁填到画布边缘（之前"填充跑到右下角大矩形"的根因）。
+  const maskBase = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      if (!baseWall[p] && inLasso[p] && !outside[p]) maskBase[p] = 1;
+    }
+  }
+  const out = makeCanvas();
+  const outCtx = out.getContext('2d');
+  if (!outCtx) return { ok: false, reason: 'oob' };
+  const outData = outCtx.createImageData(w, h);
+  const od = outData.data;
+  let maskPx = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      if (baseWall[p]) continue;
+      let hit = maskBase[p];
+      if (!hit) {
+        if ((x > 0 && maskBase[p - 1]) || (x < w - 1 && maskBase[p + 1]) ||
+            (y > 0 && maskBase[p - w]) || (y < h - 1 && maskBase[p + w])) {
+          hit = 1;
+        }
+      }
+      if (!hit) continue;
+      const i = p * 4;
+      od[i] = 255; od[i + 1] = 255; od[i + 2] = 255; od[i + 3] = 255;
+      maskPx++;
+    }
+  }
+  if (maskPx === 0) return { ok: false, reason: 'nothing' };
+  outCtx.putImageData(outData, 0, 0);
+  return { ok: true, canvas: out };
+}
+
+module.exports = { floodFill, isPointInMask, tintMask, lassoFill, _binarizeWall: binarizeWall, _dilateWall: dilateWall, _WALL_DILATE: WALL_DILATE };

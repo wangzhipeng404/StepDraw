@@ -36,7 +36,7 @@ Page({
     currentStep: 0,
     progress: 0,
     playing: false,
-    speed: 0.5,
+    speed: 0.8,
     totalSteps: 0,
     globalProgress: 0,
     canvasSize: 0,

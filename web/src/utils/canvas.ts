@@ -637,6 +637,41 @@ const WALL_ALPHA = 100;
 // 即可把两侧墙接上；太大反而会把细区域填死。
 const WALL_DILATE = 1;
 
+// 填充管线分辨率上限（像素）：floodFill 的 getImageData/逐像素循环都是 O(画布面积)，
+// iPad (dpr=2) 上一整屏约 4MP，主线程要卡几百毫秒；而填充区域是色块，
+// 掩码按 1.5MP 算、显示时 drawImage 双线性放大回全屏，肉眼无差、内存也砍 2/3。
+// getFillDpr 返回用于填充管线的有效 dpr（≤ 设备 dpr），渲染/导出层不受影响。
+const FILL_MAX_PIXELS = 1_500_000;
+
+/** 填充管线的有效 dpr：让 cssW*dpr_eff × cssH*dpr_eff 不超过 FILL_MAX_PIXELS。 */
+export function getFillDpr(cssW: number, cssH: number, dpr: number): number {
+  const area = Math.max(1, cssW * cssH);
+  const scale = Math.sqrt(FILL_MAX_PIXELS / area);
+  return dpr <= scale ? dpr : Math.max(1, scale);
+}
+
+// 笔画包围盒（图像 CSS 像素，外扩半笔宽 + 少量余量）。
+// 拾取（改色/擦除）先做 bbox 预筛：落点不在包围盒内的笔画直接跳过探针绘制，
+// 避免对每条线都整幅 clearRect + 画线 + getImageData。
+export interface BBox { minX: number; minY: number; maxX: number; maxY: number; }
+
+export function strokeBBox(points: [number, number][], pad = 4): BBox | null {
+  if (points.length === 0) return null;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const [x, y] of points) {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  }
+  minX -= pad; minY -= pad; maxX += pad; maxY += pad;
+  return { minX, minY, maxX, maxY };
+}
+
+export function pointInBBox(b: BBox, x: number, y: number): boolean {
+  return x >= b.minX && x <= b.maxX && y >= b.minY && y <= b.maxY;
+}
+
 /** 二值化墙图：alpha ≥ WALL_ALPHA 为 1（墨线实体） */
 function binarizeWall(src: ImageData): Uint8Array {
   const n = src.width * src.height;
@@ -676,7 +711,7 @@ function dilateWall(wall: Uint8Array, w: number, h: number, r: number): Uint8Arr
 
 /** floodFill 结果：成功带位图，失败带原因（'border'=不封闭, 'online'=点在墨线上, 'oob'=落点越界） */
 export type FillResult =
-  | { ok: true; canvas: HTMLCanvasElement }
+  | { ok: true; canvas: HTMLCanvasElement; bbox: BBox }
   | { ok: false; reason: 'border' | 'online' | 'oob' };
 
 /**
@@ -740,6 +775,7 @@ export function floodFill(
   if (!outCtx) return { ok: false, reason: 'oob' };
   const outData = outCtx.createImageData(w, h);
   const od = outData.data;
+  let bboxMinX = w, bboxMinY = h, bboxMaxX = -1, bboxMaxY = -1;
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const p = y * w + x;
@@ -752,12 +788,18 @@ export function floodFill(
         }
       }
       if (!hit) continue;
+      if (x < bboxMinX) bboxMinX = x;
+      if (y < bboxMinY) bboxMinY = y;
+      if (x > bboxMaxX) bboxMaxX = x;
+      if (y > bboxMaxY) bboxMaxY = y;
       const i = p * 4;
       od[i] = 255; od[i + 1] = 255; od[i + 2] = 255; od[i + 3] = 255;
     }
   }
   outCtx.putImageData(outData, 0, 0);
-  return { ok: true, canvas: out };
+  if (bboxMaxX < 0) return { ok: false, reason: 'oob' };
+  // bbox（掩码像素坐标）随掩码一起带出：拾取/擦除的包围盒预筛直接读它，不重扫位图
+  return { ok: true, canvas: out, bbox: { minX: bboxMinX, minY: bboxMinY, maxX: bboxMaxX, maxY: bboxMaxY } };
 }
 
 // ============================================================
@@ -776,8 +818,9 @@ export type LassoFillResult =
   | { ok: false; reason: 'empty' | 'nothing' | 'oob' };
 
 /**
- * 套索填充：套索点列 points（图像 CSS 像素）+ underlay（可见线条，设备像素、透明底）
- * -> 区域掩码（设备像素、白色 alpha=255）。
+ * 套索填充：套索点列 points（设备像素，与 underlay 同空间，调用方负责 *dpr）
+ * + underlay（可见线条，设备像素、透明底）-> 区域掩码（设备像素、白色 alpha=255）。
+ * 点列与 underlay 完全同空间，本函数内部不做任何缩放，契约单一。
  * 步骤：
  *  1) 把套索画成实心多边形（fill 抗锯齿天然覆盖套索内所有像素，无需逐点 raycast），
  *     采样 alpha 得"套索内"位图；
@@ -787,8 +830,7 @@ export type LassoFillResult =
  */
 export function lassoFill(
   underlay: HTMLCanvasElement,
-  points: [number, number][],
-  dpr: number
+  points: [number, number][]
 ): LassoFillResult {
   const w = underlay.width;
   const h = underlay.height;
@@ -796,13 +838,13 @@ export function lassoFill(
   if (!src || w === 0 || h === 0) return { ok: false, reason: 'oob' };
   if (points.length < 3) return { ok: false, reason: 'empty' };
 
-  // 1) 套索内位图：在 underlay 同尺寸的画布上实心填充套索多边形，采样 alpha
+  // 1) 套索内位图：在 underlay 同尺寸的画布上实心填充套索多边形（设备像素，不缩放），采样 alpha
   const lasso = document.createElement('canvas');
   lasso.width = w;
   lasso.height = h;
   const lctx = lasso.getContext('2d');
   if (!lctx) return { ok: false, reason: 'oob' };
-  lctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  lctx.setTransform(1, 0, 0, 1, 0, 0);
   lctx.beginPath();
   lctx.moveTo(points[0][0], points[0][1]);
   for (let i = 1; i < points.length; i++) lctx.lineTo(points[i][0], points[i][1]);
@@ -847,7 +889,17 @@ export function lassoFill(
     if (y < h - 1) { const q = p + w; if (!wall[q] && !outside[q]) { outside[q] = 1; extStack.push(q); } }
   }
 
-  // 4) 掩码 = 套索内 && 非墙 && 非外部（再补 1px halo，不盖线条实体像素）
+  // 4) 掩码 = 套索内 && 非墙 && 非外部（再补 1px halo，与 floodFill 一致消白缝）。
+  //    关键：halo 只能读"基础掩码"这个冻结输入，绝不能读正在写的输出 od——
+  //    单遍左→右、上→下扫描里若读 od，一个已置位像素会把右边/下边邻居级联点亮，
+  //    整行整列被连锁填到画布边缘（之前"填充跑到右下角大矩形"的根因）。
+  const maskBase = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      if (!baseWall[p] && inLasso[p] && !outside[p]) maskBase[p] = 1;
+    }
+  }
   const out = document.createElement('canvas');
   out.width = w;
   out.height = h;
@@ -858,23 +910,19 @@ export function lassoFill(
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const p = y * w + x;
-      if (baseWall[p] || !inLasso[p] || outside[p]) continue;
+      if (baseWall[p]) continue;
+      // 命中 = 自身在基础掩码内，或四邻任一在基础掩码内（只读 maskBase，不读 od）
+      let hit = maskBase[p];
+      if (!hit) {
+        if ((x > 0 && maskBase[p - 1]) || (x < w - 1 && maskBase[p + 1]) ||
+            (y > 0 && maskBase[p - w]) || (y < h - 1 && maskBase[p + w])) {
+          hit = 1;
+        }
+      }
+      if (!hit) continue;
       const i = p * 4;
       od[i] = 255; od[i + 1] = 255; od[i + 2] = 255; od[i + 3] = 255;
       maskPx++;
-    }
-  }
-  // halo 外扩 1px（同 floodFill：visited 离墙 1px，不补的话抗锯齿 halo 下透白缝）
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const p = y * w + x;
-      if (baseWall[p] || od[p * 4 + 3] >= 128) continue;
-      if ((x > 0 && od[(p - 1) * 4 + 3] >= 128) || (x < w - 1 && od[(p + 1) * 4 + 3] >= 128) ||
-          (y > 0 && od[(p - w) * 4 + 3] >= 128) || (y < h - 1 && od[(p + w) * 4 + 3] >= 128)) {
-        const i = p * 4;
-        od[i] = 255; od[i + 1] = 255; od[i + 2] = 255; od[i + 3] = 255;
-        maskPx++;
-      }
     }
   }
   if (maskPx === 0) return { ok: false, reason: 'nothing' };
@@ -923,19 +971,24 @@ export function getStepStrokesProgress(
   return progresses;
 }
 
-// 合成"填充用底图"（设备像素、透明底），墙 = 屏幕上实际可见的线条。
-// 已播放的部分（前序步骤全量 + 当前步骤已生长部分）+ 用户手绘笔画。
-// 不把未播放步骤画进墙：油漆桶的封闭区域应和用户在画布上看到的一致，
-// 未画出来的线条不该围出"隐形区域"。
+/**
+ * 合成"填充用底图"（透明底，线条画浓作墙）。
+ * dpr 取填充管线分辨率（getFillDpr，≤ 设备 dpr）：逐像素的漫水/套索运算按这个
+ * 分辨率跑（iPad 上约 1.5MP 而非 4MP），显示时按整幅 drawImage 放大回全屏，
+ * 边界偏差 ≤0.5 掩码像素，肉眼不可见。返回 canvas 的实际 dpr_eff = w / cssW。
+ * 墙 = 屏幕上实际可见的线条：
+ *  - 前序步骤全量 + 当前步骤已生长部分（未播放步骤不画，避免"隐形区域"）；
+ *  - 用户手绘笔画也作墙；已喷涂填充是色块不是线，不作墙。
+ */
 export function buildUnderlay(
   size: { cssW: number; cssH: number; dpr: number },
   drawing: Drawing,
   userActions: UserAction[],
   currentStep: number,
   stepProgress: number
-): HTMLCanvasElement | null {
+): { canvas: HTMLCanvasElement; dprEff: number } | null {
   if (size.cssW === 0 || size.cssH === 0) return null;
-  const dpr = size.dpr;
+  const dpr = getFillDpr(size.cssW, size.cssH, size.dpr);
   const w = Math.max(1, Math.round(size.cssW * dpr));
   const h = Math.max(1, Math.round(size.cssH * dpr));
   const under = document.createElement('canvas');
@@ -982,7 +1035,59 @@ export function buildUnderlay(
       ctx.restore();
     }
   }
-  return under;
+  return { canvas: under, dprEff: dpr };
+}
+
+// ---- 漫水填充（油漆桶）异步版 ----
+//
+// floodFill 的 getImageData 读回 + 逐像素循环是重 CPU 活（整幅位图），在主线程
+// 同步跑会冻住画面（画笔卡顿/指针事件停摆）。这里统一"让出主线程"：调用方先
+// 提示"填充中…"，下一任务再算，算完回填。
+// （彻底方案是 Worker + 传输 ImageData；iOS Safari 对 SharedArrayBuffer/worker
+//  canvas 支持有限，先保证不冻屏，后续可升级。）
+
+let fillTaskSeq = 0;
+
+/** 是否处于"重计算进行中"（油漆桶漫水 / 套索填充）。 */
+export function isFillInFlight(): boolean {
+  return fillTaskSeq > 0;
+}
+
+/**
+ * 异步漫水填充：入队后立即返回任务 id；完成后调 onResult（可能在下一任务，
+ * 调用方需按 id 校验任务是否过期——输入变化后旧 underlay 是旧线条画的墙，
+ * 结果作废，直接丢弃即可）。
+ */
+export function requestFloodFill(
+  underlay: HTMLCanvasElement,
+  seedX: number,
+  seedY: number,
+  onResult: (id: number, res: FillResult) => void
+): number {
+  const id = ++fillTaskSeq;
+  queueMicrotask(() => {
+    setTimeout(() => {
+      const res = floodFill(underlay, seedX, seedY);
+      if (id === fillTaskSeq) onResult(id, res);
+    }, 0);
+  });
+  return id;
+}
+
+/** 异步套索填充：同 requestFloodFill 的过期语义。 */
+export function requestLassoFill(
+  underlay: HTMLCanvasElement,
+  points: [number, number][],
+  onResult: (id: number, res: LassoFillResult) => void
+): number {
+  const id = ++fillTaskSeq;
+  queueMicrotask(() => {
+    setTimeout(() => {
+      const res = lassoFill(underlay, points);
+      if (id === fillTaskSeq) onResult(id, res);
+    }, 0);
+  });
+  return id;
 }
 
 // 把白色区域掩码按颜色上色（掩码白色处 -> 颜色，其余透明），返回新画布。
@@ -1057,17 +1162,23 @@ export function pickUserActionIndex(
   };
 
   // 从后往前（最上层优先）：先查笔画，再查填充
+  // 包围盒预筛：落点不在盒内的条目直接跳过（探针 = 整幅 clearRect + 画线/贴图 + 像素读回，很贵）
   for (let i = userActions.length - 1; i >= 0; i--) {
     const a = userActions[i];
     if (a.kind === 'stroke') {
       if (!a.stroke.points || a.stroke.points.length < 1) continue;
+      const pad = (a.stroke.type === 'marker' ? a.stroke.width * 2 : a.stroke.width * 1.5) / 2 + 4;
+      const bb = strokeBBox(a.stroke.points, pad);
+      if (bb && !pointInBBox(bb, imageX, imageY)) continue;
       if (probeHit(() => {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         renderUserStroke(ctx, a.stroke);
       })) return i;
     } else if (a.kind === 'fill') {
+      if (!pointInBBox(a.fill.maskBBox, imageX, imageY)) continue;
       if (probeHit(() => {
-        ctx.drawImage(tintMask(a.fill.mask, a.fill.color), 0, 0);
+        // tinted 是 fill 管线分辨率，平铺到整幅探针再取点
+        ctx.drawImage(tintMask(a.fill.mask, a.fill.color), 0, 0, w, h);
       })) return i;
     }
   }
@@ -1115,11 +1226,15 @@ export function pickLineForRecolor(
   };
 
   // 1) 用户笔迹（最上层）：同几何同类型，只换色
+  // 包围盒预筛：落点不在盒内的笔画跳过探针（笔多时这是主要开销）
   for (let i = userActions.length - 1; i >= 0; i--) {
     const a = userActions[i];
     if (a.kind !== 'stroke') continue;
     const s = a.stroke;
     if (s.points.length < 1) continue;
+    const pad = (s.type === 'marker' ? s.width * 2 : s.width * 1.5) / 2 + 4;
+    const bb = strokeBBox(s.points, pad);
+    if (bb && !pointInBBox(bb, imageX, imageY)) continue;
     const hit = probeHit(() => {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       renderUserStroke(ctx, s);
@@ -1148,6 +1263,17 @@ export function pickLineForRecolor(
       if (isPatternFillStroke(stroke)) continue; // 填色块不是线条，不参与改色拾取
       const p = progresses ? progresses[li] : 1;
       if (!p || p <= 0) continue; // 当前步未生长到的笔画不拾取
+      // 包围盒预筛（viewBox 坐标 -> 图像坐标，半笔宽换算后外扩）：落点不在盒内跳过探针
+      let vx0 = Infinity, vy0 = Infinity, vx1 = -Infinity, vy1 = -Infinity;
+      for (const [vx, vy] of stroke.points) {
+        if (vx < vx0) vx0 = vx;
+        if (vy < vy0) vy0 = vy;
+        if (vx > vx1) vx1 = vx;
+        if (vy > vy1) vy1 = vy;
+      }
+      const hw = (stroke.width * scale) / 2 + 2;
+      if (imageX < vx0 * scale + offsetX - hw || imageX > vx1 * scale + offsetX + hw ||
+          imageY < vy0 * scale + offsetY - hw || imageY > vy1 * scale + offsetY + hw) continue;
       const visible = p >= 1 ? stroke : sliceStrokeByProgress(stroke, p);
       const hit = probeHit(() => {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1181,7 +1307,8 @@ function rebuildFillCache(state: LayerState, userActions: UserAction[]): void {
   }
   for (const f of fillsNow) {
     const tinted = tintMaskCached(state, f);
-    if (tinted) ctx.drawImage(tinted, 0, 0);
+    // tinted 是 fill 管线分辨率（可能 < 全幅 dpr），平铺到整幅
+    if (tinted) ctx.drawImage(tinted, 0, 0, cache.width, cache.height);
   }
   state.fillCache = cache;
   state.bakedFills = fillsNow;
@@ -1437,7 +1564,8 @@ export function renderLayers(
         // 增量：补画新追加的填充（上色结果走 fill.key 缓存，不重算全部）
         for (let i = bakedFills.length; i < fillsNow.length; i++) {
           const tinted = tintMaskCached(state, fillsNow[i]);
-          if (tinted) ctx.drawImage(tinted, 0, 0);
+          // tinted 是 fill 管线分辨率（可能 < 全幅 dpr），平铺到整幅
+          if (tinted) ctx.drawImage(tinted, 0, 0, ctx.canvas.width, ctx.canvas.height);
         }
         state.bakedFills = fillsNow;
       } else {

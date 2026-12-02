@@ -106,6 +106,11 @@ export interface UserFill {
   seed: [number, number]; // 点击落点（图像坐标，CSS 像素）
   color: string;
   mask: HTMLCanvasElement;
+  // mask 的实际分辨率倍数 = mask.width / cssW（≤ 设备 dpr，见 getFillDpr）。
+  // 掩码不是全屏位图，按这个倍数把图像坐标换算到掩码像素（isPointInMask 探针用）。
+  dprEff: number;
+  // 区域包围盒（图像坐标，CSS 像素），拾取预筛用
+  maskBBox: BBox;
   strokeCount: number; // 喷涂时的手绘笔画数（墙版本标记）
 }
 
@@ -113,3 +118,12 @@ export interface UserFill {
 export type UserAction =
   | { kind: 'stroke'; stroke: UserStroke }
   | { kind: 'fill'; fill: UserFill };
+
+// 包围盒（图像 CSS 像素）。拾取（油漆桶改色/橡皮擦）先用它预筛：
+// 落点不在盒内就跳过昂贵的探针绘制（整幅 clearRect + 画线/贴图 + 像素读回）。
+export interface BBox {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}

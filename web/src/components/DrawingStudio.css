@@ -262,6 +262,23 @@
   cursor: not-allowed;
 }
 
+/* 图片转换中：高亮边框 + 图标转圈 */
+.studio-save-btn.converting {
+  border-color: #aa3bff;
+  background: #f5f0ff;
+  color: #aa3bff;
+  cursor: progress;
+}
+
+.studio-save-btn.converting .tool-btn-icon {
+  animation: studio-convert-spin 1s linear infinite;
+}
+
+@keyframes studio-convert-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
 /* 画布右上角的回放/录制状态徽标 */
 .studio-status-badge {
   position: absolute;

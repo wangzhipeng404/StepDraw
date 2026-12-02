@@ -10,12 +10,16 @@ import android.graphics.RectF
 import com.stepdraw.android.data.BrushKind
 import com.stepdraw.android.data.Drawing
 import com.stepdraw.android.data.StrokeJSON
+import com.stepdraw.android.data.Tool
+import com.stepdraw.android.data.UserAction
+import com.stepdraw.android.data.UserFill
 import com.stepdraw.android.data.UserStroke
 import com.stepdraw.android.data.Size
 import com.stepdraw.android.data.ViewTransform
 import com.stepdraw.android.data.FitTransform
 import com.stepdraw.android.data.fitTransform
 import com.stepdraw.android.data.strokeLength
+import com.stepdraw.android.util.maskToBitmap
 import kotlin.math.min
 
 // ============================================================
@@ -215,17 +219,21 @@ class DrawingEngine {
     var showGuide: Boolean = true
     var view: ViewTransform = ViewTransform.IDENTITY
 
-    // 用户绘制
-    var userStrokes: MutableList<UserStroke> = mutableListOf()
+    // 用户绘制（与 web 的 userActions 一致：笔画 + 填充按时间序混排，供撤销/擦除）
+    var userActions: MutableList<UserAction> = mutableListOf()
     var liveStroke: UserStroke? = null
+    /** 套索圈选中的点列（层坐标，画预览用；commit 时算填充） */
+    var lassoPoints: MutableList<PointF> = mutableListOf()
 
     // 缓存
     private var guideCache: LayerCache? = null
     private var guideKey: String = ""
     private var doneCache: LayerCache? = null
     private var doneKey: String = ""
-    private var userCache: LayerCache? = null
-    private var userCacheKey: String = ""
+    private var strokeCache: LayerCache? = null
+    private var strokeCacheKey: String = ""
+    private var fillCache: LayerCache? = null
+    private var fillCacheKey: String = ""
     /** 用户内容变化计数（增/删/清） */
     var contentVersion: Int = 0
 
@@ -295,6 +303,8 @@ class DrawingEngine {
 
         // 用户笔迹缓存（始终）
         if (refreshUserCache(fit)) historyDirty = true
+        // 用户填充缓存（画进 outline 层，介于引导与已完成线之间）
+        if (refreshFillCache()) outlineDirty = true
 
         // 视图变化：四层都需重新 blit
         if (lastView != view) {
@@ -309,7 +319,7 @@ class DrawingEngine {
     // MARK: 脏标记入口
 
     fun markPlayingStateDirty() { outlineDirty = true }
-    fun markContentDirty() { historyDirty = true; brushDirty = true }
+    fun markContentDirty() { historyDirty = true; brushDirty = true; outlineDirty = true }
     fun markAllDirty() {
         outlineDirty = true
         historyDirty = true
@@ -319,7 +329,8 @@ class DrawingEngine {
     fun invalidateAll() {
         guideKey = ""
         doneKey = ""
-        userCacheKey = ""
+        strokeCacheKey = ""
+        fillCacheKey = ""
     }
 
     // MARK: 缓存刷新（key 变化时重建，返回是否重建）
@@ -376,22 +387,59 @@ class DrawingEngine {
     }
 
     private fun refreshUserCache(fit: FitTransform): Boolean {
-        val key = "$drawingID|${layerWidth}x${layerHeight}|${userStrokes.size}|$contentVersion"
-        if (key == userCacheKey) return false
-        userCacheKey = key
-        if (userStrokes.isEmpty()) {
-            userCache = null
+        val key = "$drawingID|${layerWidth}x${layerHeight}|${userActions.size}|$contentVersion"
+        if (key == strokeCacheKey) return false
+        strokeCacheKey = key
+        if (userActions.none { it is UserAction.Stroke }) {
+            strokeCache = null
             return true
         }
         val cache = newCache() ?: return true
         cache.canvas.save()
+        // 关键：缓存按"恒等视图"烘焙（与 web 的 strokeCache 一致），视图变换只在 blit 时叠加。
+        // 否则缩放/平移时笔画不跟随。
         applyContentTransform(cache.canvas, fit, ViewTransform.IDENTITY)
-        for (stroke in userStrokes) {
-            renderUserStroke(cache.canvas, stroke, userPaint)
+        for (a in userActions) {
+            if (a is UserAction.Stroke) renderUserStroke(cache.canvas, a.stroke, userPaint)
         }
         cache.canvas.restore()
-        userCache = cache
+        strokeCache = cache
         return true
+    }
+
+    /**
+     * 用户填充缓存。mask 是「层空间」位图（layerWidth×layerHeight，renderScale=1 时即位图尺寸），
+     * 与引导/已完成线同坐标系：按层空间原点(0,0)画进缓存，blit 时叠加视图变换即可跟随缩放/平移。
+     */
+    private fun refreshFillCache(): Boolean {
+        val key = "$drawingID|${layerWidth}x${layerHeight}|$contentVersion"
+        if (key == fillCacheKey) return false
+        fillCacheKey = key
+        if (userActions.none { it is UserAction.Fill }) {
+            fillCache = null
+            return true
+        }
+        val cache = newCache() ?: return true
+        for (a in userActions) {
+            if (a is UserAction.Fill) {
+                val tint = tintMask(a.fill)
+                cache.canvas.drawBitmap(tint, 0f, 0f, null)
+                tint.recycle()
+            }
+        }
+        fillCache = cache
+        return true
+    }
+
+    /** 把 UserFill 的 mask（层空间，255=区域内）按颜色上色，返回位图（mask.w×mask.h） */
+    private fun tintMask(fill: UserFill): Bitmap {
+        val out = Bitmap.createBitmap(fill.w, fill.h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        val white = maskToBitmap(fill.mask, fill.w, fill.h)
+        c.drawBitmap(white, 0f, 0f, null)
+        white.recycle()
+        c.drawColor(fill.color, android.graphics.PorterDuff.Mode.SRC_IN)
+        return out
     }
 
     private fun newCache(): LayerCache? {
@@ -428,6 +476,8 @@ class DrawingEngine {
         val fit = currentFit(layerWidth.toFloat(), layerHeight.toFloat())
         val v = view
         guideCache?.blit(canvas, v, layerWidth.toFloat(), layerHeight.toFloat())
+        // 填充在引导之上、已完成图案线之下（涂色本效果：黑线压在色块上）
+        fillCache?.blit(canvas, v, layerWidth.toFloat(), layerHeight.toFloat())
         doneCache?.blit(canvas, v, layerWidth.toFloat(), layerHeight.toFloat())
         // 当前步骤动画部分（内容坐标 + 视图变换直接画）
         canvas.save()
@@ -439,7 +489,7 @@ class DrawingEngine {
     /** 画 history 层：用户已完成笔画 */
     fun drawHistory(canvas: Canvas) {
         canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
-        userCache?.blit(canvas, view, layerWidth.toFloat(), layerHeight.toFloat())
+        strokeCache?.blit(canvas, view, layerWidth.toFloat(), layerHeight.toFloat())
     }
 
     /** 画 brush 层：正在画的一笔 + pencil 笔尖预览 */
@@ -559,6 +609,14 @@ class DrawingEngine {
                 }
                 canvas.restore()
             }
+            // 用户填充（在引导之上、全部图案线之下，与渲染层一致）
+            for (a in userActions) {
+                if (a is UserAction.Fill) {
+                    val tint = tintMask(a.fill)
+                    canvas.drawBitmap(tint, 0f, 0f, null)
+                    tint.recycle()
+                }
+            }
             // 全部步骤（合成完整作品，而非当前播放进度）
             canvas.save()
             applyContentTransform(canvas, fit, ViewTransform.IDENTITY)
@@ -575,12 +633,12 @@ class DrawingEngine {
             canvas.restore()
         }
 
-        // 用户笔迹（始终）
-        if (userStrokes.isNotEmpty()) {
+        // 用户笔迹（始终，在图案之上）
+        if (userActions.any { it is UserAction.Stroke }) {
             canvas.save()
             applyContentTransform(canvas, fit, ViewTransform.IDENTITY)
-            for (stroke in userStrokes) {
-                renderUserStroke(canvas, stroke, userPaint)
+            for (a in userActions) {
+                if (a is UserAction.Stroke) renderUserStroke(canvas, a.stroke, userPaint)
             }
             canvas.restore()
         }
@@ -588,5 +646,124 @@ class DrawingEngine {
         layerWidth = savedW
         layerHeight = savedH
         return bitmap
+    }
+
+    // MARK: 填充/擦除 支持（与 web 的 buildUnderlay 同构）
+
+    /**
+     * 构建「可见线条」合成图（层空间，透明底），用于漫水/套索填充的墙判定。
+     * 包含：已完成图案步骤 + 当前步已生长部分 + 用户手绘笔画（笔画作墙）。
+     * 已喷涂的填充是色块不是线，不作墙（与 web 一致）。
+     */
+    fun buildUnderlay(): Bitmap {
+        val w = (layerWidth * renderScale).toInt().coerceAtLeast(1)
+        val h = (layerHeight * renderScale).toInt().coerceAtLeast(1)
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp).apply { scale(renderScale, renderScale) }
+        val fit = currentFit(layerWidth.toFloat(), layerHeight.toFloat())
+        val d = drawing
+
+        val wallPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            color = Color.BLACK
+        }
+
+        if (d != null) {
+            // 前序步骤：完整画浓
+            c.save()
+            applyContentTransform(c, fit, ViewTransform.IDENTITY)
+            for (i in 0 until min(currentStep, d.steps.size)) {
+                for (stroke in d.steps[i].strokes) {
+                    wallPaint.strokeWidth = stroke.width.toFloat()
+                    val pts = stroke.cgPoints
+                    if (pts.size >= 2) c.drawPath(Path().apply { appendSmooth(pts) }, wallPaint)
+                }
+            }
+            // 当前步骤：只画已生长部分
+            if (currentStep < d.steps.size && stepProgress > 0f) {
+                for (stroke in d.steps[currentStep].strokes) {
+                    if (stepProgress >= 1f) {
+                        wallPaint.strokeWidth = stroke.width.toFloat()
+                        val pts = stroke.cgPoints
+                        if (pts.size >= 2) c.drawPath(Path().apply { appendSmooth(pts) }, wallPaint)
+                    } else {
+                        // 简化：当前步按整体 progress 截断（与 renderCurrentStep 的多笔画映射略有差异，够用）
+                        wallPaint.strokeWidth = stroke.width.toFloat()
+                        val pts = stroke.cgPoints
+                        if (pts.size >= 2) {
+                            c.drawPath(Path().apply { appendStrokeWithProgress(pts, stepProgress.coerceIn(0f, 1f)) }, wallPaint)
+                        }
+                    }
+                }
+            }
+            c.restore()
+        }
+
+        // 用户手绘笔画作墙（层空间烘焙，恒等视图；用实心平滑线，避免虚线/半透明产生墙缺口）
+        if (userActions.any { it is UserAction.Stroke }) {
+            c.save()
+            applyContentTransform(c, fit, ViewTransform.IDENTITY)
+            for (a in userActions) {
+                if (a is UserAction.Stroke) {
+                    val pts = a.stroke.points
+                    if (pts.size >= 2) {
+                        wallPaint.alpha = 255
+                        wallPaint.pathEffect = null
+                        wallPaint.strokeWidth = a.stroke.width
+                        c.drawPath(Path().apply { appendSmooth(pts) }, wallPaint)
+                    }
+                }
+            }
+            c.restore()
+        }
+        return bmp
+    }
+
+    /**
+     * 采样层空间点 (lx,ly) 处的合成颜色（白底 + 引导 + 填充 + 已完成图案线 + 用户笔画）。
+     * 供取色器使用：把所见颜色设为当前画笔色。点越界返回 null。
+     */
+    fun sampleColor(lx: Float, ly: Float): Int? {
+        if (layerWidth <= 0 || layerHeight <= 0) return null
+        val bx = (lx * renderScale).toInt()
+        val by = (ly * renderScale).toInt()
+        val bw = (layerWidth * renderScale).toInt()
+        val bh = (layerHeight * renderScale).toInt()
+        if (bx < 0 || by < 0 || bx >= bw || by >= bh) return null
+        val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp).apply { scale(renderScale, renderScale) }
+        drawOutline(c)          // 白底 + 引导 + 填充 + 已完成 + 当前步
+        drawHistory(c)          // 用户笔画
+        val px = IntArray(1)
+        bmp.getPixels(px, 0, 1, bx.toInt(), by.toInt(), 1, 1)
+        bmp.recycle()
+        return px[0]
+    }
+
+    /** 套索预览：圈选中的多边形（画在 brush 层，跟随视图）。无套索时返回 false。 */
+    fun drawLassoPreview(canvas: Canvas): Boolean {
+        if (lassoPoints.size < 2) return false
+        val fit = currentFit(layerWidth.toFloat(), layerHeight.toFloat())
+        canvas.save()
+        applyContentTransform(canvas, fit, view)
+        val p = Path().apply {
+            moveTo(lassoPoints[0].x, lassoPoints[0].y)
+            for (i in 1 until lassoPoints.size) lineTo(lassoPoints[i].x, lassoPoints[i].y)
+            close()
+        }
+        canvas.drawPath(p, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = 0x1FE53935.toInt()   // 淡红填充
+        })
+        canvas.drawPath(p, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = 0xE5E53935.toInt()
+            strokeWidth = 1.5f / view.scale   // 屏幕像素恒定
+            pathEffect = android.graphics.DashPathEffect(floatArrayOf(6f / view.scale, 4f / view.scale), 0f)
+        })
+        canvas.restore()
+        return true
     }
 }

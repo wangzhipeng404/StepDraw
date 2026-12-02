@@ -1,0 +1,69 @@
+<!-- 遮罩层：点击关闭 -->
+<view class="popover-mask" wx:if="{{visible}}" catchtap="onMaskTap"></view>
+
+<!-- 面板主体 -->
+<view 
+  class="popover-panel {{visible ? 'show' : ''}}" 
+  style="left:{{panelX}}px; top:{{panelY}}px; transform-origin: {{originX}}px {{originY}};"
+>
+  <!-- 小箭头 -->
+  <view class="popover-arrow {{arrowDirection}}" style="left:{{arrowLeft}}px;"></view>
+  
+  <!-- 内容网格 -->
+  <view class="popover-grid">
+    <block wx:for="{{items}}" wx:key="key">
+      <!-- 分享项：必须用原生 button open-type="share" 才能拉起微信分享面板
+           （普通 view 的 catchtap 只会在页面里关环，不会真正分享）。
+           保留 catchtap：tap 先于 onShareAppMessage 触发，页面据此置分享封面标记并关环 -->
+      <button
+        wx:if="{{item.tag === 'share'}}"
+        class="popover-item popover-btn {{item.active ? 'active' : ''}}"
+        data-key="{{item.key}}"
+        open-type="share"
+        catchtap="onItemTap"
+        style="width: 112rpx"
+      >
+        <image class="item-icon" src="{{item.active && item.iconActive ? item.iconActive : item.icon}}" mode="aspectFit"></image>
+        <text class="item-name">{{item.name}}</text>
+      </button>
+      <!-- 其它项：普通 view -->
+      <view
+        wx:else
+        class="popover-item {{item.active ? 'active' : ''}}"
+        data-key="{{item.key}}"
+        catchtap="onItemTap"
+      >
+        <!-- 颜色色块 -->
+        <view wx:if="{{item.color}}" class="item-swatch" style="background:{{item.color}};"></view>
+        <!-- 粗细圆点 -->
+        <view wx:elif="{{item.sizeRpx}}" class="item-dot" style="width:{{item.sizeRpx}}rpx; height:{{item.sizeRpx}}rpx;"></view>
+        <!-- 文字 (如 "⋯") -->
+        <text wx:elif="{{item.text}}" class="item-text">{{item.text}}</text>
+        <!-- 图标 -->
+        <image wx:else class="item-icon" src="{{item.active && item.iconActive ? item.iconActive : item.icon}}" mode="aspectFit"></image>
+
+        <text class="item-name">{{item.name}}</text>
+      </view>
+    </block>
+  </view>
+
+  <!-- 滑动条（可选，如"粗细"）：占满面板宽度，拖动实时回调 -->
+  <view class="popover-slider" wx:if="{{slider}}">
+    <slider
+      class="popover-slider-track"
+      min="{{slider.min}}"
+      max="{{slider.max}}"
+      step="{{slider.step}}"
+      value="{{slider.value}}"
+      block-size="18"
+      block-color="#aa3bff"
+      active-color="#aa3bff"
+      background-color="#e0e0e0"
+      bindchange="onSliderChange"
+    />
+    <view class="popover-slider-label">
+      <text>{{slider.value}}{{slider.unit || 'px'}}</text>
+    </view>
+  </view>
+</view>
+

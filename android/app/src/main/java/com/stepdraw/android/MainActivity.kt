@@ -9,7 +9,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import com.stepdraw.android.data.BrushKind
+import com.stepdraw.android.data.Tool
 import com.stepdraw.android.data.DataStore
 import com.stepdraw.android.data.DrawingItem
 import com.stepdraw.android.data.ViewTransform
@@ -43,10 +43,16 @@ class MainActivity : AppCompatActivity(), ToastHost, PatternListener {
         setContentView(binding.root)
 
         vm = DrawingViewModel(this)
+        // 加载遮罩与渲染帧循环解耦：加载协程结束（成功/失败/超时）时直接同步遮罩，
+        // 不依赖 onFrame。否则渲染帧一旦抛异常（onFrame 被跳过），遮罩会永久卡住。
+        vm.onLoadingStateChanged = { syncLoading() }
         binding.canvas.viewModel = vm
         binding.canvas.onFrame = { syncDynamic() }
         ImageLoader.ensureScope(appScope)
         ToastHost.instance = this
+
+        // 加载遮罩"重试"按钮（加载失败/超时后出现）
+        binding.loadingRetry.setOnClickListener { vm.retryLoad() }
 
         // 图案抽屉：宽度按画布区比例，窄屏收窄（与 iPad 端一致），避免挤占绘制区。
         // 等首帧布局拿到真实宽度后再设。
@@ -131,11 +137,16 @@ class MainActivity : AppCompatActivity(), ToastHost, PatternListener {
     // MARK: - 顶栏
 
     private fun wireTopBar() {
-        // 笔种（图标按钮，与 web 的 STROKE_TYPES 一致：点已选中的笔 → 退出绘制回到移动模式）
-        binding.ivBrushPen.setOnClickListener { toggleBrush(BrushKind.PEN) }
-        binding.ivBrushPencil.setOnClickListener { toggleBrush(BrushKind.PENCIL) }
-        binding.ivBrushMarker.setOnClickListener { toggleBrush(BrushKind.MARKER) }
-        binding.ivBrushBrush.setOnClickListener { toggleBrush(BrushKind.BRUSH) }
+        // 8 种工具（与 web 的 STROKE_TYPES 一致：4 画笔 + 填充/套索/橡皮/取色）
+        // 点已选中的工具 → 退出绘制回到移动模式；点其它工具 → 选中并进入绘制模式
+        binding.ivBrushPen.setOnClickListener { toggleTool(Tool.PEN) }
+        binding.ivBrushPencil.setOnClickListener { toggleTool(Tool.PENCIL) }
+        binding.ivBrushMarker.setOnClickListener { toggleTool(Tool.MARKER) }
+        binding.ivBrushBrush.setOnClickListener { toggleTool(Tool.BRUSH) }
+        binding.ivBrushFill.setOnClickListener { toggleTool(Tool.FILL) }
+        binding.ivBrushLasso.setOnClickListener { toggleTool(Tool.LASSOFILL) }
+        binding.ivBrushEraser.setOnClickListener { toggleTool(Tool.ERASER) }
+        binding.ivBrushPick.setOnClickListener { toggleTool(Tool.COLORPICK) }
         // 自定义颜色（圆点显示当前色）
         binding.colorDot.setOnClickListener {
             showColorPicker(vm.brushColor) { c ->
@@ -209,14 +220,14 @@ class MainActivity : AppCompatActivity(), ToastHost, PatternListener {
     }
 
     /**
-     * 笔种切换（与 web handleStrokeTypeSelect 一致）：
-     * 点已选中的笔 → 退出绘制模式（回到移动/平移）；点其它笔 → 选中并进入绘制模式。
+     * 工具切换（与 web handleStrokeTypeSelect 一致）：
+     * 点已选中的工具 → 退出绘制模式（回到移动/平移）；点其它工具 → 选中并进入绘制模式。
      */
-    private fun toggleBrush(kind: BrushKind) {
-        if (vm.drawingMode && vm.brushKind == kind) {
+    private fun toggleTool(t: Tool) {
+        if (vm.drawingMode && vm.tool == t) {
             vm.drawingMode = false
         } else {
-            vm.brushKind = kind
+            vm.tool = t
             vm.drawingMode = true
         }
         syncTopBar()
@@ -239,6 +250,29 @@ class MainActivity : AppCompatActivity(), ToastHost, PatternListener {
     private var lastScale = ""
     private var lastScaleVisible = false
     private var lastLoading = false
+    private var lastLoadError: String? = null
+
+    /**
+     * 加载遮罩同步（每帧 + 离散事件都调用）：
+     * - 加载中：显示进度 + "图案加载中…"
+     * - 出错/超时：显示原因 + 重试按钮（遮罩不隐藏，直到成功或重试）
+     * - 成功：隐藏
+     */
+    private fun syncLoading() {
+        val loading = vm.loadingDrawing
+        val err = vm.loadError
+        // 可见性：加载中或出错都保持显示；成功（loading 且无错）才隐藏
+        val visible = loading || (err != null)
+        if (visible != lastLoading || err != lastLoadError) {
+            lastLoading = visible
+            lastLoadError = err
+            binding.loadingOverlay.visibility = if (visible) View.VISIBLE else View.GONE
+            val isError = err != null
+            binding.loadingText.text = err ?: "图案加载中…"
+            binding.loadingProgress.visibility = if (isError) View.INVISIBLE else View.VISIBLE
+            binding.loadingRetry.visibility = if (isError) View.VISIBLE else View.GONE
+        }
+    }
 
     private fun syncDynamic() {
         // 步骤提示（画布右下角，与 web studio-step-tip 一致）
@@ -270,12 +304,9 @@ class MainActivity : AppCompatActivity(), ToastHost, PatternListener {
             binding.scaleIndicator.visibility = if (scaleVisible) View.VISIBLE else View.GONE
             if (scaleVisible) binding.scaleIndicator.text = scaleText
         }
-        // 加载遮罩：异步加载完成后 loadingDrawing 会变 false，必须每帧同步，
-        // 否则遮罩会一直停在"图案加载中…"（只在离散事件里同步会漏掉完成时刻）。
-        if (vm.loadingDrawing != lastLoading) {
-            lastLoading = vm.loadingDrawing
-            binding.loadingOverlay.visibility = if (vm.loadingDrawing) View.VISIBLE else View.GONE
-        }
+        // 加载遮罩：必须每帧同步（异步加载完成/出错的那一刻可能落在任意帧，
+        // 只在离散事件里同步会漏掉它，导致遮罩卡在"图案加载中…"）。
+        syncLoading()
     }
 
     private fun syncTopBar() {
@@ -311,27 +342,36 @@ class MainActivity : AppCompatActivity(), ToastHost, PatternListener {
         binding.tvTip.text = tip
         binding.tvTip.visibility = if (tip.isEmpty()) View.GONE else View.VISIBLE
 
-        binding.loadingOverlay.visibility = if (vm.loadingDrawing) View.VISIBLE else View.GONE
+        syncLoading()
     }
 
-    /** 笔种图标按钮：选中用 *_active 图标 */
+    /** 工具图标按钮：选中用 *_active 图标（8 种，与 web stroke-type-item.active 一致） */
     private fun syncBrushes() {
-        val pairs = listOf(
-            binding.ivBrushPen to BrushKind.PEN,
-            binding.ivBrushPencil to BrushKind.PENCIL,
-            binding.ivBrushMarker to BrushKind.MARKER,
-            binding.ivBrushBrush to BrushKind.BRUSH,
-        )
         val icons = mapOf(
-            BrushKind.PEN to (R.drawable.fountain_pen to R.drawable.fountain_active),
-            BrushKind.PENCIL to (R.drawable.pencil to R.drawable.pencil_active),
-            BrushKind.MARKER to (R.drawable.markpen to R.drawable.mark_pen_active),
-            BrushKind.BRUSH to (R.drawable.ink_brush to R.drawable.ink_brush_active),
+            Tool.PEN to (R.drawable.fountain_pen to R.drawable.fountain_active),
+            Tool.PENCIL to (R.drawable.pencil to R.drawable.pencil_active),
+            Tool.MARKER to (R.drawable.markpen to R.drawable.mark_pen_active),
+            Tool.BRUSH to (R.drawable.ink_brush to R.drawable.ink_brush_active),
+            Tool.FILL to (R.drawable.bucket to R.drawable.bucket_active),
+            Tool.LASSOFILL to (R.drawable.scope to R.drawable.scope_active),
+            Tool.ERASER to (R.drawable.erayz to R.drawable.erayz_active),
+            Tool.COLORPICK to (R.drawable.color_picker to R.drawable.color_picker_active),
         )
-        for ((btn, kind) in pairs) {
-            val active = vm.brushKind == kind && vm.drawingMode
-            val (normal, activeIcon) = icons[kind] ?: continue
-            if (active) btn.setImageResource(activeIcon) else btn.setImageResource(normal)
+        val buttons = mapOf(
+            Tool.PEN to binding.ivBrushPen,
+            Tool.PENCIL to binding.ivBrushPencil,
+            Tool.MARKER to binding.ivBrushMarker,
+            Tool.BRUSH to binding.ivBrushBrush,
+            Tool.FILL to binding.ivBrushFill,
+            Tool.LASSOFILL to binding.ivBrushLasso,
+            Tool.ERASER to binding.ivBrushEraser,
+            Tool.COLORPICK to binding.ivBrushPick,
+        )
+        for (t in Tool.entries) {
+            val btn = buttons[t] ?: continue
+            val (normal, activeIcon) = icons[t] ?: continue
+            val active = vm.tool == t && vm.drawingMode
+            btn.setImageResource(if (active) activeIcon else normal)
         }
     }
 

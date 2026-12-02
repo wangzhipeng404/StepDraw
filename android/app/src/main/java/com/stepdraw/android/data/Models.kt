@@ -16,11 +16,21 @@ data class StrokeJSON(
     val color: String? = null,
     val points: List<List<Double>>,
 ) {
-    val cgPoints: List<PointF> by lazy {
-        points.mapNotNull { p ->
-            if (p.size >= 2) PointF(p[0].toFloat(), p[1].toFloat()) else null
+    // 注意：不能用 `by lazy` —— Gson 走 Unsafe 反射实例化，delegate 字段不会被构造，
+    // 首次访问会 NPE("Lazy.getValue() on a null object reference")，导致渲染管线每帧抛错。
+    // 这里用普通可空缓存字段 + getter，Gson 字段注入安全且保留惰性。
+    private var cgPointsCache: List<PointF>? = null
+    val cgPoints: List<PointF>
+        get() {
+            var c = cgPointsCache
+            if (c == null) {
+                c = points.mapNotNull { p ->
+                    if (p.size >= 2) PointF(p[0].toFloat(), p[1].toFloat()) else null
+                }
+                cgPointsCache = c
+            }
+            return c
         }
-    }
 }
 
 /** 一个步骤：多条笔画 + 文字提示 */
@@ -92,7 +102,11 @@ data class CategoryIndex(
 
 // MARK: - 用户笔画
 
-/** 绘图工具（与 web 的 STROKE_TYPES 一一对应，共 8 种） */
+/**
+ * 绘图工具（与 web 的 STROKE_TYPES 一一对应，共 8 种）。
+ * 4 个绘制类（PEN/PENCIL/MARKER/BRUSH）产生笔画；
+ * FILL/LASSOFILL/ERASER/COLORPICK 是工具，不产生笔画。
+ */
 enum class Tool(val displayName: String, val isPaint: Boolean) {
     PEN("钢笔", true),
     PENCIL("铅笔", true),
@@ -104,7 +118,7 @@ enum class Tool(val displayName: String, val isPaint: Boolean) {
     COLORPICK("取色器", false),
 }
 
-/** 笔种（仅绘制类工具产生笔画；填充/套索/橡皮/取色不产生笔画） */
+/** 笔种（仅绘制类工具产生笔画时用到） */
 enum class BrushKind(val displayName: String) {
     PEN("钢笔"),
     PENCIL("铅笔"),
@@ -113,12 +127,12 @@ enum class BrushKind(val displayName: String) {
 }
 
 /** Tool -> BrushKind（非绘制工具无笔种） */
-fun Tool.brushKindOrNull(): BrushKind? = when (this) {
+fun Tool.brushKind(): BrushKind = when (this) {
     Tool.PEN -> BrushKind.PEN
     Tool.PENCIL -> BrushKind.PENCIL
     Tool.MARKER -> BrushKind.MARKER
     Tool.BRUSH -> BrushKind.BRUSH
-    else -> null
+    else -> BrushKind.PEN   // 兜底（绘制类工具调用时不会走到这里）
 }
 
 /**

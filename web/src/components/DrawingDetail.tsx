@@ -7,7 +7,7 @@ import { STROKE_TYPES } from '../types';
 import { loadDrawing } from '../data/drawings';
 import { useDrawingPlayer } from '../hooks/useDrawingPlayer';
 import { useDrawingCanvas } from '../hooks/useDrawingCanvas';
-import { toImagePoint, zoomAnchored, IDENTITY_VIEW, buildUnderlay, floodFill, isPointInMask, pickLineForRecolor, pickUserActionIndex, thinStrokePoints, snapStrokeToLine } from '../utils/canvas';
+import { toImagePoint, zoomAnchored, IDENTITY_VIEW, buildUnderlay, isPointInMask, pickLineForRecolor, pickUserActionIndex, thinStrokePoints, snapStrokeToLine, getFillDpr, requestFloodFill } from '../utils/canvas';
 import type { ViewTransform } from '../utils/canvas';
 import { Navbar } from './Navbar';
 import preIcon from '../assets/pre.png';
@@ -141,20 +141,30 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
     return () => window.removeEventListener('resize', updateCanvasRect);
   }, [brushRef]);
 
-  // 持续重绘循环（视图变换通过 viewRef 实时读取，无需进依赖）
+  // 持续重绘循环（视图变换通过 viewRef 实时读取，无需进依赖）。
+  // 脏标记：画面不变时跳过整帧（3 次全屏 clearRect + 4 次全屏 drawImage 是白干）。
+  // 依赖变化（播放进度/用户操作/轮廓开关）→ effect 重建 → 置脏；
+  // ref 变化（视图变换/当前笔画）由事件处理器显式 markDirty。
+  const dirtyRef = useRef(true);
+  const markDirty = useCallback(() => { dirtyRef.current = true; }, []);
+
   useEffect(() => {
+    dirtyRef.current = true;
     let animationId: number;
 
     const draw = () => {
-      renderRef.current({
-        drawing,
-        currentStep: state.currentStep,
-        stepProgress: state.progress,
-        showOutline: state.showOutline,
-        userActions,
-        currentStroke: currentStrokeRef.current,
-        view: viewRef.current
-      });
+      if (dirtyRef.current) {
+        dirtyRef.current = false;
+        renderRef.current({
+          drawing,
+          currentStep: state.currentStep,
+          stepProgress: state.progress,
+          showOutline: state.showOutline,
+          userActions,
+          currentStroke: currentStrokeRef.current,
+          view: viewRef.current
+        });
+      }
       animationId = requestAnimationFrame(draw);
     };
 
@@ -202,17 +212,24 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
   // 当前手绘笔画数（墙版本标记）：线条增删后已喷涂区域的形状可能变化，旧掩码作废
   const strokeCount = userActions.filter(a => a.kind === 'stroke').length;
 
-  // 油漆桶：点击落点处漫水填充当前颜色。
-  // 再次喷涂同一区域：复用该区域已有的掩码（共享位图，不重算、不复制），只叠一层新颜色；
-  // 区域不封闭/点在线条上时给轻量 hint。
+  // 异步填充任务 id：输入变了（画了新笔画、换步/进度、撤销）就作废在途任务
+  // ——旧 underlay 是旧线条画的墙，结果对新画面是错的。
+  const fillTaskIdRef = useRef(-1);
+  useEffect(() => {
+    fillTaskIdRef.current = -1;
+  }, [userActions, drawing, state.currentStep, state.progress]);
+
+  // 油漆桶（异步）：
+  //  0) 点中线条 -> 复制换色（同步探针，快）
+  //  1) 点在已涂区域（且墙没变过）-> 复用旧掩码直接叠色（同步，快）
+  //  2) 否则漫水（重 CPU 活）：先提示"填充中…"，下一任务再算，画面/指针不冻；
+  //     输入变化作废在途任务。
   const applyFill = useCallback((clientX: number, clientY: number) => {
     const rect = canvasRectRef.current;
     if (!rect) return;
     const dpr = window.devicePixelRatio || 1;
     const p = toImagePoint(clientX, clientY, rect.left, rect.top, rect.width, rect.height, viewRef.current);
     if (!p) return;
-    const px = p[0] * dpr;
-    const py = p[1] * dpr;
 
     // 0) 点中线条：复制一份线盖在原线上、换成喷涂色（撤销时副本消失、原线还原）
     //    只拾取已播放的线条：未播放步骤不参与，避免把看不见的淡色引导线变出来
@@ -236,12 +253,14 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
       const a = userActions[i];
       if (a.kind !== 'fill') continue;
       if (a.fill.strokeCount !== strokeCount) continue; // 线条变过，旧区域形状不可信
-      if (isPointInMask(a.fill.mask, px, py)) {
+      if (isPointInMask(a.fill.mask, p[0] * a.fill.dprEff, p[1] * a.fill.dprEff)) {
         const fill: UserFill = {
           key: `fill-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
           seed: p,
           color: strokeColor,
           mask: a.fill.mask, // 共享同一份掩码位图
+          dprEff: a.fill.dprEff,
+          maskBBox: a.fill.maskBBox,
           strokeCount
         };
         pushAction({ kind: 'fill', fill });
@@ -249,9 +268,10 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
       }
     }
 
-    // 2) 未命中：对"已播放的线条墙"做漫水填充，算出区域掩码。
-    //    只把已播放的步骤（+ 当前步骤已生长部分）当作墙，和屏幕所见一致；
-    //    未播放步骤的线条不参与，避免能涂出"看不见线条围成的区域"。
+    // 2) 未命中：对"已播放的线条墙"做漫水填充（下一任务计算，不冻画面）。
+    //    只把已播放的步骤（+ 当前步骤已生长部分）当作墙，和屏幕所见一致。
+    showFillHint('填充中…');
+    const dprEff = getFillDpr(rect.width, rect.height, dpr);
     const under = buildUnderlay(
       { cssW: rect.width, cssH: rect.height, dpr },
       drawing,
@@ -260,23 +280,27 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
       state.progress
     );
     if (!under) return;
-    const res = floodFill(under, px, py);
-    if (!res.ok) {
-      if (res.reason === 'border') {
-        showFillHint('这个区域不封闭（线条有缺口），颜色会流出去');
-      } else if (res.reason === 'online') {
-        showFillHint('点这里的是线条，请点在线条围出的空白处');
+    const id = requestFloodFill(under.canvas, p[0] * dprEff, p[1] * dprEff, (resId, res) => {
+      if (resId !== fillTaskIdRef.current) return; // 输入变过，结果作废
+      if (!res.ok) {
+        if (res.reason === 'border') showFillHint('这个区域不封闭（线条有缺口），颜色会流出去');
+        else if (res.reason === 'online') showFillHint('点这里的是线条，请点在线条围出的空白处');
+        return;
       }
-      return;
-    }
-    const fill: UserFill = {
-      key: `fill-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      seed: p,
-      color: strokeColor,
-      mask: res.canvas,
-      strokeCount
-    };
-    pushAction({ kind: 'fill', fill });
+      const d = under.dprEff;
+      const fill: UserFill = {
+        key: `fill-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        seed: p,
+        color: strokeColor,
+        mask: res.canvas,
+        dprEff: d,
+        maskBBox: { minX: res.bbox.minX / d, minY: res.bbox.minY / d, maxX: res.bbox.maxX / d, maxY: res.bbox.maxY / d },
+        strokeCount
+      };
+      setFillHint(null); // 成功：撤掉"填充中…"
+      pushAction({ kind: 'fill', fill });
+    });
+    fillTaskIdRef.current = id;
   }, [drawing, userActions, strokeColor, showFillHint, strokeCount, pushAction, state.currentStep, state.progress]);
 
   // 橡皮擦：整笔擦除。点击/拖动落点处命中的最上层用户操作（笔画或填充）整块移除。
@@ -376,6 +400,7 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
             // （第二指落下说明是捏合手势，第一笔多半是误触）
             currentStrokeRef.current = null;
             drawPointerIdRef.current = null;
+            markDirty();
           }
         }
         const [a, b] = pointers;
@@ -434,12 +459,13 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
         };
         drawPointerIdRef.current = e.pointerId;
         gestureModeRef.current = 'draw';
+        markDirty(); // 起点圆点立即显示
       }
     } else {
       // 非绘制模式：单指/鼠标拖动平移
       gestureModeRef.current = 'pan';
     }
-  }, [drawingMode, strokeWidth, strokeColor, strokeType, toImage, applyFill, eraseAt, applyColorPick, commitStroke]);
+  }, [drawingMode, strokeWidth, strokeColor, strokeType, toImage, applyFill, eraseAt, applyColorPick, commitStroke, markDirty]);
 
   // 指针移动：按手势模式分派（绘制 / 平移 / 捏合缩放）
   const handlePointerMove = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -465,6 +491,7 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
           const newScale = clampScale((ps.view.scale * dist) / ps.dist);
           // 以捏合起始中点为锚点缩放，保持该点位置不动
           viewRef.current = zoomAnchored(ps.view, newScale, ps.cx, ps.cy);
+          markDirty();
         }
       }
       return;
@@ -481,6 +508,7 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
       };
       stored.x = e.clientX;
       stored.y = e.clientY;
+      markDirty();
       return;
     }
 
@@ -505,6 +533,7 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
             tx: anchored.tx + (midX - ps.cx),
             ty: anchored.ty + (midY - ps.cy)
           };
+          markDirty();
         }
       }
       return;
@@ -513,14 +542,17 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
     // 绘制（绘制模式）
     if (mode === 'draw' && currentStrokeRef.current && e.pointerId === drawPointerIdRef.current) {
       const p = toImage(e.clientX, e.clientY);
-      if (p) currentStrokeRef.current.points.push(p);
+      if (p) {
+        currentStrokeRef.current.points.push(p);
+        markDirty();
+      }
     }
 
     // 橡皮擦拖动：持续擦除经过之处命中的用户内容
     if (mode === 'erase') {
       eraseAt(e.clientX, e.clientY);
     }
-  }, [toImage, eraseAt]);
+  }, [toImage, eraseAt, markDirty]);
 
   // 指针抬起 / 离开 / 取消
   const handlePointerUp = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -530,6 +562,7 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
 
     if (mode === 'draw' && e.pointerId === drawPointerIdRef.current) {
       commitStroke();
+      markDirty(); // currentStroke 已置空：清掉 brush 层的最后一帧
     }
 
     if (mode === 'pinch') {
@@ -553,7 +586,7 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
     } else if ((mode === 'pan' || mode === 'erase') && remaining === 0) {
       gestureModeRef.current = 'none';
     }
-  }, [commitStroke]);
+  }, [commitStroke, markDirty]);
 
   // 撤销上一操作（笔画/填充/擦除共用增量栈）。
   // add 的逆操作=删最后一条；erase 的逆操作=把擦掉的按原下标放回；
@@ -737,7 +770,8 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
   const handleViewReset = useCallback(() => {
     viewRef.current = { ...IDENTITY_VIEW };
     pinchStartRef.current = null;
-  }, []);
+    markDirty();
+  }, [markDirty]);
 
   // 快捷切换模式：绘制模式 <-> 缩放/移动模式。
   // 进入绘制模式时沿用当前选中的画笔。
@@ -762,11 +796,12 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
       const anchorX = e.clientX - rect.left - rect.width / 2;
       const anchorY = e.clientY - rect.top - rect.height / 2;
       viewRef.current = zoomAnchored(view, newScale, anchorX, anchorY);
+      markDirty();
     };
 
     canvas.addEventListener('wheel', onWheel, { passive: false });
     return () => canvas.removeEventListener('wheel', onWheel);
-  }, [brushRef]);
+  }, [brushRef, markDirty]);
 
   // 禁止画布弹出浏览器右键菜单（绘制模式下右键=平移）。
   // document 级【捕获阶段】监听：事件从 document 向下派发时先经过这里，早于任何子元素
@@ -787,13 +822,15 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
   const handleRightPanUp = useCallback(() => {
     rightPanRef.current.active = false;
     gestureModeRef.current = 'none';
-  }, []);
+    markDirty();
+  }, [markDirty]);
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
       const rp = rightPanRef.current;
       if (!rp.active) return;
       viewRef.current = { ...viewRef.current, tx: viewRef.current.tx + (e.clientX - rp.x), ty: viewRef.current.ty + (e.clientY - rp.y) };
       rp.x = e.clientX; rp.y = e.clientY;
+      markDirty();
     };
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', handleRightPanUp);
@@ -801,7 +838,7 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
       document.removeEventListener('mousemove', onMove);
       document.removeEventListener('mouseup', handleRightPanUp);
     };
-  }, [handleRightPanUp]);
+  }, [handleRightPanUp, markDirty]);
 
   const currentStepData = drawing.steps[state.currentStep];
   const globalProgress = getGlobalProgress();

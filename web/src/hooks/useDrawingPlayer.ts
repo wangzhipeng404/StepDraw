@@ -13,6 +13,11 @@ function getStepLength(step: { strokes: Stroke[] }): number {
   return step.strokes.reduce((sum, stroke) => sum + getStrokePlayLength(stroke), 0);
 }
 
+// 播放帧率上限：30Hz（对齐小程序端 50ms tick 的量级）。进度增量按真实
+// deltaTime 折算，掉帧/限帧都不影响总速度，只是把"每帧重渲染+重合成"
+// 的频率砍半——iPad 上播放时 60Hz 的全画布 blit 是主要开销来源之一。
+const PLAY_MIN_INTERVAL = 1000 / 30;
+
 export function useDrawingPlayer({ drawing, initialState }: UseDrawingPlayerProps) {
   const totalSteps = drawing.steps.length;
 
@@ -147,42 +152,47 @@ export function useDrawingPlayer({ drawing, initialState }: UseDrawingPlayerProp
 
     const animate = (currentTime: number) => {
       const deltaTime = currentTime - lastTimeRef.current;
-      lastTimeRef.current = currentTime;
+      // 帧率限制：只有实际推进时才重置时钟（时间累积）。
+      // 注意不能每帧都重置——那样 deltaTime 永远只是一帧时长（60Hz≈16.7ms），
+      // 永远达不到 33ms 阈值，播放只在掉帧时才跳一下（之前"一笔之后很久才下一笔"的根因）。
+      if (deltaTime >= PLAY_MIN_INTERVAL) {
+        lastTimeRef.current = currentTime;
+        // 基础速度：每秒绘制 100 像素（按真实 deltaTime 折算，限帧不降总速；
+        // 掉帧时 deltaTime 变大，补上丢失的时间，总时长不变）
+        const basePixelsPerSecond = 100;
+        const pixelsPerMs = basePixelsPerSecond / 1000;
+        const pixelsPerFrame = pixelsPerMs * deltaTime * state.speed;
 
-      // 基础速度：每秒绘制 100 像素
-      const basePixelsPerSecond = 100;
-      const pixelsPerMs = basePixelsPerSecond / 1000;
-      const pixelsPerFrame = pixelsPerMs * deltaTime * state.speed;
+        setState(prev => {
+          // 获取当前步骤的总长度
+          const currentStepLength = stepLengths[prev.currentStep] || 1;
 
-      setState(prev => {
-        // 获取当前步骤的总长度
-        const currentStepLength = stepLengths[prev.currentStep] || 1;
+          // 根据当前步骤长度计算进度增量
+          const progressIncrement = pixelsPerFrame / currentStepLength;
 
-        // 根据当前步骤长度计算进度增量
-        const progressIncrement = pixelsPerFrame / currentStepLength;
+          let newProgress = prev.progress + progressIncrement;
+          let newCurrentStep = prev.currentStep;
+          let newPlaying = prev.playing;
 
-        let newProgress = prev.progress + progressIncrement;
-        let newCurrentStep = prev.currentStep;
-        let newPlaying = prev.playing;
+          if (newProgress >= 1) {
+            newProgress = 1;
 
-        if (newProgress >= 1) {
-          newProgress = 1;
-
-          if (!prev.loopCurrentStep && prev.currentStep < totalSteps - 1) {
-            newCurrentStep = prev.currentStep + 1;
-            newProgress = 0;
-          } else {
-            newPlaying = false;
+            if (!prev.loopCurrentStep && prev.currentStep < totalSteps - 1) {
+              newCurrentStep = prev.currentStep + 1;
+              newProgress = 0;
+            } else {
+              newPlaying = false;
+            }
           }
-        }
 
-        return {
-          ...prev,
-          currentStep: newCurrentStep,
-          progress: newProgress,
-          playing: newPlaying
-        };
-      });
+          return {
+            ...prev,
+            currentStep: newCurrentStep,
+            progress: newProgress,
+            playing: newPlaying
+          };
+        });
+      }
 
       animationRef.current = requestAnimationFrame(animate);
     };

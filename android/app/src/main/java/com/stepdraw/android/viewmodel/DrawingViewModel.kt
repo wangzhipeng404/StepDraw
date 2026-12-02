@@ -9,13 +9,25 @@ import com.stepdraw.android.data.BrushKind
 import com.stepdraw.android.data.DataStore
 import com.stepdraw.android.data.Drawing
 import com.stepdraw.android.data.DrawingItem
+import com.stepdraw.android.data.FitTransform
 import com.stepdraw.android.data.Size
+import com.stepdraw.android.data.Tool
+import com.stepdraw.android.data.UserAction
+import com.stepdraw.android.data.UserFill
 import com.stepdraw.android.data.UserStroke
+import com.stepdraw.android.data.UndoDelta
 import com.stepdraw.android.data.ViewTransform
 import com.stepdraw.android.data.clampScale
 import com.stepdraw.android.data.toImagePoint
+import com.stepdraw.android.data.toLayerPoint
 import com.stepdraw.android.data.strokeLength
+import com.stepdraw.android.data.brushKind
 import com.stepdraw.android.drawing.DrawingEngine
+import com.stepdraw.android.util.FillResult
+import com.stepdraw.android.util.floodFill
+import com.stepdraw.android.util.isPointInMask
+import com.stepdraw.android.util.lassoFill
+import com.stepdraw.android.util.pointToPolylineDistance
 import java.io.File
 import java.io.FileOutputStream
 import kotlinx.coroutines.CoroutineScope
@@ -23,6 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import kotlin.math.abs
 
 /**
@@ -42,6 +55,14 @@ class DrawingViewModel(private val activity: Activity) {
     @Volatile var loadingDrawing: Boolean = false
     @Volatile var loadError: String? = null
 
+    /**
+     * 加载状态变化回调（加载开始 / 完成 / 出错时，主线程调用）。
+     * 由宿主同步"加载遮罩"。关键：遮罩可见性不能只依赖渲染帧循环的 onFrame——
+     * 渲染一旦抛异常，onFrame 会被跳过，遮罩就会永久卡住。加载协程自己结束时
+     * 直接回调宿主更新遮罩，与渲染健康度解耦。
+     */
+    var onLoadingStateChanged: (() -> Unit)? = null
+
     // MARK: 播放状态
 
     var currentStep: Int = 0
@@ -53,10 +74,12 @@ class DrawingViewModel(private val activity: Activity) {
     // MARK: 绘制状态
 
     var drawingMode: Boolean = true      // 默认进入绘制模式
-    var brushKind: BrushKind = BrushKind.PEN
+    var tool: Tool = Tool.PEN            // 当前工具（8 种，与 web STROKE_TYPES 一致）
     var brushColor: Int = Color.BLACK
     var brushWidth: Float = 4f          // 内容坐标系线宽
     @Volatile var canUndo: Boolean = false
+    /** 撤销增量栈（与 web 一致：add/erase/clear 逆操作） */
+    private val undoStack = ArrayDeque<UndoDelta>()
 
     // MARK: 视图变换
 
@@ -78,22 +101,52 @@ class DrawingViewModel(private val activity: Activity) {
 
     // MARK: - 初始化与加载
 
+    private var lastCategoryId: String? = null
+    private var lastItem: DrawingItem? = null
+
     fun loadDrawing(categoryId: String, item: DrawingItem) {
         this.categoryId = categoryId
+        lastCategoryId = categoryId
+        lastItem = item
         loadingDrawing = true
         loadError = null
         resetCanvasState()
+        onLoadingStateChanged?.invoke()   // 加载开始：立即显示遮罩（不等渲染帧）
         scope.launch {
             try {
-                val d = DataStore.getInstance().loadDrawing(categoryId, item.id)
+                // 超时兜底：网络卡死（DNS/TLS/读超时）时 25s 强制失败，
+                // 避免"图案加载中"遮罩无限旋转（遮罩只在协程结束时才隐藏）。
+                val d = withTimeout(25_000L) {
+                    DataStore.getInstance().loadDrawing(categoryId, item.id)
+                }
                 this@DrawingViewModel.drawing = d
                 engine.drawing = d
                 lastSyncedPlayingState = null
-            } catch (e: Exception) {
-                loadError = "图案加载失败，请重试"
+            } catch (t: Throwable) {
+                // 比 Exception 更宽：OOM / StackOverflow 等 Error 也会让加载失败。
+                // 若只 catch Exception，Error 会绕过下面两行（loadingDrawing=false、
+                // onLoadingStateChanged），遮罩就永久卡在"图案加载中…"。
+                when {
+                    t is kotlinx.coroutines.TimeoutCancellationException ->
+                        loadError = "加载超时（网络慢或无法访问数据源），点重试再试"
+                    t is kotlinx.coroutines.CancellationException -> throw t   // 作用域被取消（页面销毁）：正常取消，不弹错误
+                    else -> loadError = "图案加载失败（${t.message ?: t::class.simpleName}），点重试再试"
+                }
             }
             loadingDrawing = false
+            // 加载结束（成功/失败/超时）都在这直接更新遮罩。
+            // 不依赖 onFrame：渲染帧循环一旦异常，onFrame 不再执行，
+            // 遮罩会永久卡在"图案加载中…"。
+            onLoadingStateChanged?.invoke()
         }
+    }
+
+    /** 加载失败/超时后重试（遮罩上的"重试"按钮） */
+    fun retryLoad() {
+        val cid = lastCategoryId
+        val item = lastItem
+        if (cid == null || item == null) return
+        loadDrawing(cid, item)
     }
 
     /** 换一个图案时重置画布内容（不重置视图） */
@@ -102,8 +155,12 @@ class DrawingViewModel(private val activity: Activity) {
         stepProgress = 0f
         playing = false
         progressSliderValue = 0f
-        engine.userStrokes.clear()
+        engine.userActions.clear()
         engine.liveStroke = null
+        engine.lassoPoints.clear()
+        liveActive = false
+        livePoints.clear()
+        undoStack.clear()
         engine.contentVersion += 1
         canUndo = false
         view = ViewTransform.IDENTITY
@@ -322,9 +379,9 @@ class DrawingViewModel(private val activity: Activity) {
         mainHandler.postDelayed(r, 800)
     }
 
-    // MARK: - 用户绘制
+    // MARK: - 用户绘制（8 种工具：4 绘制 + 填充/套索/橡皮/取色，与 web STROKE_TYPES 一致）
 
-    private val livePoints = mutableListOf<PointF>()
+    private val livePoints = mutableListOf<PointF>()   // 当前笔画的内容坐标点
     private var liveActive = false
 
     /** 层坐标 -> 内容坐标（有图案按 viewBox 适配，无图案恒等=层坐标） */
@@ -340,8 +397,23 @@ class DrawingViewModel(private val activity: Activity) {
         )
     }
 
+    /**
+     * 触点（当前视图下的层坐标）-> underlay/层空间坐标（去掉视图变换）。
+     * 填充掩码/underlay 都建在"恒等视图"的层空间，种子必须换算到同一空间，
+     * 才能在缩放/平移下也命中正确位置（与 web toImagePoint 去视图一致）。
+     */
+    private fun layerSeed(layerX: Float, layerY: Float): PointF {
+        val w = if (engine.layerWidth == 0) 800 else engine.layerWidth
+        val h = if (engine.layerHeight == 0) 800 else engine.layerHeight
+        val fit = engine.currentFit(w.toFloat(), h.toFloat())
+        val content = toImagePoint(PointF(layerX, layerY), Size(w, h), fit, view)
+        return toLayerPoint(content, Size(w, h), fit, ViewTransform.IDENTITY)
+    }
+
+    // —— 绘制类（钢笔/铅笔/马克/毛笔）——
+
     fun beginStroke(layerX: Float, layerY: Float) {
-        if (!drawingMode) return
+        if (!drawingMode || !tool.isPaint) return
         liveActive = true
         livePoints.clear()
         livePoints.add(contentPoint(layerX, layerY))
@@ -349,13 +421,13 @@ class DrawingViewModel(private val activity: Activity) {
             points = livePoints,
             width = brushWidth,
             color = brushColor,
-            kind = brushKind,
+            kind = tool.brushKind(),
         )
         engine.markContentDirty()
     }
 
     fun extendStroke(layerX: Float, layerY: Float) {
-        if (!drawingMode || !liveActive) return
+        if (!drawingMode || !tool.isPaint || !liveActive) return
         val p = contentPoint(layerX, layerY)
         // 距离过近的点丢弃，减少数据量
         val last = livePoints.lastOrNull()
@@ -369,42 +441,199 @@ class DrawingViewModel(private val activity: Activity) {
     }
 
     fun endStroke() {
-        if (!drawingMode || !liveActive) return
+        if (!drawingMode || !tool.isPaint || !liveActive) return
         liveActive = false
         val stroke = engine.liveStroke
         engine.liveStroke = null
         if (stroke != null && stroke.points.isNotEmpty()) {
-            engine.userStrokes.add(stroke)
+            // 关键：收尾时「拷贝」点列再入栈，不能直接把 stroke 入栈。
+            // stroke.points 与字段 livePoints 是同一个可变列表（beginStroke 传的是引用），
+            // 若原样入栈，下一笔 beginStroke 会 livePoints.clear()，把已提交笔画的点列
+            // 一并清空（或被下一笔覆盖）→ 表现为「画下一笔时前面内容消失」。
+            // 拷贝后每笔拥有独立点列，livePoints 可安全复用，撤销/清空也不受影响。
+            val committed = UserStroke(
+                points = stroke.points.toList().toMutableList(),
+                width = stroke.width,
+                color = stroke.color,
+                kind = stroke.kind,
+            )
+            val action = UserAction.Stroke(committed)
+            engine.userActions.add(action)
+            undoStack.addLast(UndoDelta.Add)
             canUndo = true
         }
         engine.contentVersion += 1
         engine.markContentDirty()
     }
 
-    fun undo() {
-        val last = engine.userStrokes.removeLastOrNull()
-        if (last != null) {
-            engine.contentVersion += 1
-            engine.markContentDirty()
-            canUndo = engine.userStrokes.isNotEmpty()
+    // —— 填充（油漆桶）：点一下，填"被线条封闭的连通区域"（层空间 flood）——
+
+    fun applyFill(layerX: Float, layerY: Float) {
+        if (!drawingMode || tool != Tool.FILL) return
+        val under = engine.buildUnderlay()
+        if (under.width <= 0 || under.height <= 0) {
+            under.recycle()
+            return
+        }
+        val res = floodFill(under, layerX.toInt(), layerY.toInt())
+        under.recycle()
+        when (res) {
+            is FillResult.Ok -> commitFill(res.mask, res.w, res.h)
+            is FillResult.Fail -> {
+                when (res.reason) {
+                    "border" -> showToast("这个区域不封闭（线条有缺口），颜色会流出去")
+                    "online" -> showToast("点这里的是线条，请点在线条围出的空白处")
+                    else -> showToast("这里填不了")
+                }
+            }
         }
     }
 
-    fun clearAll() {
-        engine.userStrokes.clear()
-        engine.liveStroke = null
-        liveActive = false
-        livePoints.clear()
+    // —— 套索填充：圈一圈，填"圈内且被线条封闭"的区域 ——
+
+    fun beginLasso(layerX: Float, layerY: Float) {
+        if (!drawingMode || tool != Tool.LASSOFILL) return
+        engine.lassoPoints.clear()
+        engine.lassoPoints.add(PointF(layerX, layerY))
+        engine.markContentDirty()
+    }
+
+    fun extendLasso(layerX: Float, layerY: Float) {
+        if (!drawingMode || tool != Tool.LASSOFILL || engine.lassoPoints.isEmpty()) return
+        val p = PointF(layerX, layerY)
+        val last = engine.lassoPoints.last()
+        // 抽稀：≥1.5 层像素才追加（放大视图下圈选形状不失真）
+        val minDist = 1.5f / view.scale
+        val dx = p.x - last.x
+        val dy = p.y - last.y
+        if (kotlin.math.sqrt((dx * dx + dy * dy).toDouble()) >= minDist) {
+            engine.lassoPoints.add(p)
+            engine.markContentDirty()
+        }
+    }
+
+    fun commitLasso() {
+        if (tool != Tool.LASSOFILL || engine.lassoPoints.isEmpty()) return
+        val pts = engine.lassoPoints.toList()
+        engine.lassoPoints.clear()
+        if (pts.size < 3) {   // 拖成了点击，丢弃
+            engine.markContentDirty()
+            return
+        }
+        val under = engine.buildUnderlay()
+        val res = lassoFill(under, pts)
+        under.recycle()
+        when (res) {
+            is FillResult.Ok -> commitFill(res.mask, res.w, res.h)
+            is FillResult.Fail -> {
+                engine.markContentDirty()
+                when (res.reason) {
+                    "empty" -> showToast("套索区域太小")
+                    "nothing" -> showToast("圈住的区域没有被线条封闭（线条有缺口）")
+                    else -> showToast("这里填不了")
+                }
+            }
+        }
+    }
+
+    /** 把成功填充的区域入栈（填充在图案线之下、笔画之上） */
+    private fun commitFill(mask: ByteArray, w: Int, h: Int) {
+        val action = UserAction.Fill(UserFill(mask, w, h, brushColor))
+        engine.userActions.add(action)
+        undoStack.addLast(UndoDelta.Add)
+        canUndo = true
         engine.contentVersion += 1
         engine.markContentDirty()
-        canUndo = false
+    }
+
+    // —— 橡皮擦：整笔擦除（点或拖，擦掉命中的最上层操作）——
+
+    fun eraseAt(layerX: Float, layerY: Float) {
+        if (!drawingMode || tool != Tool.ERASER) return
+        val idx = pickUserActionIndex(layerX, layerY)
+        if (idx >= 0) {
+            val action = engine.userActions.removeAt(idx)
+            undoStack.addLast(UndoDelta.Erase(idx, action))
+            canUndo = true
+            engine.contentVersion += 1
+            engine.markContentDirty()
+        }
+    }
+
+    /** 自顶向下找命中点所在的用户操作（填充按掩码，笔画按几何距离）。无则 -1 */
+    private fun pickUserActionIndex(layerX: Float, layerY: Float): Int {
+        val actions = engine.userActions
+        // 掩码在 underlay（恒等视图）层空间，命中判定要先换算到该空间
+        val seed = layerSeed(layerX, layerY)
+        val content = contentPoint(layerX, layerY)
+        for (i in actions.indices.reversed()) {
+            when (val a = actions[i]) {
+                is UserAction.Fill -> {
+                    val f = a.fill
+                    if (isPointInMask(f.mask, f.w, seed.x.toInt(), seed.y.toInt())) return i
+                }
+                is UserAction.Stroke -> {
+                    // 内容空间几何命中：点距折线 < 半宽
+                    val halfW = a.stroke.width / 2f
+                    if (pointToPolylineDistance(content, a.stroke.points) < halfW + 2f) return i
+                }
+            }
+        }
+        return -1
+    }
+
+    // —— 取色器：采样该处颜色设为当前画笔色 ——
+
+    fun applyColorPick(layerX: Float, layerY: Float) {
+        if (!drawingMode || tool != Tool.COLORPICK) return
+        val c = engine.sampleColor(layerX, layerY)
+        if (c == null) return
+        val a = Color.alpha(c)
+        if (a < 16) {
+            showToast("这里没有颜色（是空白）")
+            return
+        }
+        brushColor = c
+    }
+
+    // —— 撤销 / 清空（与 web 一致：逆操作栈）——
+
+    fun undo() {
+        val delta = undoStack.removeLastOrNull() ?: return
+        when (delta) {
+            is UndoDelta.Add -> engine.userActions.removeAt(engine.userActions.size - 1)
+            is UndoDelta.Erase -> {
+                val i = minOf(delta.index, engine.userActions.size)
+                engine.userActions.add(i, delta.action)
+            }
+            is UndoDelta.Clear -> {
+                engine.userActions.clear()
+                engine.userActions.addAll(delta.actions)
+            }
+        }
+        canUndo = undoStack.isNotEmpty()
+        engine.contentVersion += 1
+        engine.markContentDirty()
+    }
+
+    fun clearAll() {
+        if (engine.userActions.isEmpty()) return
+        undoStack.addLast(UndoDelta.Clear(engine.userActions.toList()))
+        engine.userActions.clear()
+        engine.liveStroke = null
+        engine.lassoPoints.clear()
+        liveActive = false
+        livePoints.clear()
+        canUndo = true
+        engine.contentVersion += 1
+        engine.markContentDirty()
         showToast("已清空画布")
     }
 
     // MARK: - 保存 / 分享
 
     fun saveToPhotos() {
-        if (engine.userStrokes.isEmpty() && engine.liveStroke == null) {
+        if (engine.userActions.isEmpty() && engine.liveStroke == null && drawing == null) {
             showToast("画布上还没有内容")
             return
         }

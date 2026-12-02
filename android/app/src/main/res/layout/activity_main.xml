@@ -26,7 +26,7 @@
             android:layout_gravity="start|center_vertical"
             android:layout_marginStart="10dp"
             android:src="@drawable/logo"
-            android:contentDescription="一笔一笔" />
+            android:contentDescription="StepDraw" />
 
         <!-- 工具区（logo 之后，内容不够宽时横向滚动，避免窄屏上笔种图标被裁掉） -->
         <HorizontalScrollView
@@ -70,6 +70,31 @@
                 style="@style/BrushIconBtn"
                 android:src="@drawable/ink_brush"
                 android:contentDescription="毛笔" />
+
+            <!-- 工具图标（填充/套索填充/橡皮擦/取色器，与 web STROKE_TYPES 的 8 种一致） -->
+            <ImageView
+                android:id="@+id/iv_brush_fill"
+                style="@style/BrushIconBtn"
+                android:src="@drawable/bucket"
+                android:contentDescription="填充" />
+
+            <ImageView
+                android:id="@+id/iv_brush_lasso"
+                style="@style/BrushIconBtn"
+                android:src="@drawable/scope"
+                android:contentDescription="套索填充" />
+
+            <ImageView
+                android:id="@+id/iv_brush_eraser"
+                style="@style/BrushIconBtn"
+                android:src="@drawable/erayz"
+                android:contentDescription="橡皮擦" />
+
+            <ImageView
+                android:id="@+id/iv_brush_pick"
+                style="@style/BrushIconBtn"
+                android:src="@drawable/color_picker"
+                android:contentDescription="取色器" />
 
             <!-- 自定义颜色（圆点显示当前色，点击取色） -->
             <View
@@ -213,7 +238,7 @@
             android:background="@drawable/toast_bg"
             android:visibility="gone" />
 
-        <!-- 图案加载遮罩 -->
+        <!-- 图案加载遮罩（加载完成 / 出错 / 超时 都会被每帧逻辑隐藏或改写文案） -->
         <FrameLayout
             android:id="@+id/loading_overlay"
             android:layout_width="match_parent"
@@ -231,16 +256,27 @@
                 android:background="@drawable/hint_bg">
 
                 <ProgressBar
+                    android:id="@+id/loading_progress"
                     android:layout_width="40dp"
                     android:layout_height="40dp" />
 
                 <TextView
+                    android:id="@+id/loading_text"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
                     android:text="图案加载中…"
                     android:textSize="13sp"
                     android:textColor="@color/text_secondary" />
+
+                <Button
+                    android:id="@+id/loading_retry"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:visibility="gone"
+                    android:text="重试"
+                    android:textSize="13sp" />
             </LinearLayout>
         </FrameLayout>
 

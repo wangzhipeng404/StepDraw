@@ -1,0 +1,7 @@
+<!-- 颜色 Popover：直接弹出自定义颜色选择器，收起即生效（无确认按钮、不回退）。
+     面板位置由 JS 锚到"颜色"按钮上方、底部三角落在按钮顶部（与其他 popover 一致）；
+     无全屏遮罩（画布由页面 canvas-dim 变暗并承接点击关闭）、无弹出动画（直接显示）。右上角"收起"按钮关闭。 -->
+<view wx:if="{{visible}}" class="cpp-panel" style="{{panelStyle}}">
+  <view class="cpp-arrow {{arrowDirection}}" style="left:{{arrowLeft}}px;"></view>
+  <color-picker id="colorPicker" value="{{value}}" bind:change="onColorChange"></color-picker>
+</view>

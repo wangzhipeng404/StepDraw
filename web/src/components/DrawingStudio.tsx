@@ -24,8 +24,9 @@ import type { Drawing, UserAction, UserStroke, StrokeType, UserFill } from '../t
 import { STROKE_TYPES } from '../types';
 import { useDrawingPlayer } from '../hooks/useDrawingPlayer';
 import { useDrawingCanvas } from '../hooks/useDrawingCanvas';
-import { toImagePoint, applyViewTransform, zoomAnchored, IDENTITY_VIEW, buildUnderlay, floodFill, lassoFill, isPointInMask, pickLineForRecolor, pickUserActionIndex, thinStrokePoints, snapStrokeToLine, calculateStrokeLengths, getStrokePlayLength, startCanvasRecording, downloadBlob } from '../utils/canvas';
+import { toImagePoint, applyViewTransform, zoomAnchored, IDENTITY_VIEW, buildUnderlay, isPointInMask, pickLineForRecolor, pickUserActionIndex, thinStrokePoints, snapStrokeToLine, calculateStrokeLengths, getStrokePlayLength, startCanvasRecording, downloadBlob, getFillDpr, requestFloodFill, requestLassoFill } from '../utils/canvas';
 import type { ViewTransform } from '../utils/canvas';
+import { imageToDrawing } from '../utils/imageProcessor';
 import { useStudio } from '../context/StudioContext';
 import preIcon from '../assets/pre.png';
 import playIcon from '../assets/play.png';
@@ -136,6 +137,9 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
   const recCanvasRef = useRef<HTMLCanvasElement | null>(null);
   // 导入 JSON 的隐藏文件选择器
   const fileInputRef = useRef<HTMLInputElement>(null);
+  // 图片转换的隐藏文件选择器 + 转换中状态（loading）
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const [converting, setConverting] = useState(false);
 
   // 获取 Canvas 位置与尺寸（事件挂在顶层 brushCanvas）。
   // 除了窗口 resize，还要监听画布自身尺寸变化（ResizeObserver）：
@@ -145,8 +149,11 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
     const updateCanvasRect = () => {
       const canvas = brushRef.current;
       if (canvas) {
+        // width/height 用 clientWidth/Height（CSS 像素，与 renderLayers 的
+        // clientWidth 同口径）；getBoundingClientRect 带小数，round 后可能与
+        // 渲染层尺寸差 1px，套索掩码会错位。left/top 仍取 rect。
         const rect = canvas.getBoundingClientRect();
-        canvasRectRef.current = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+        canvasRectRef.current = { left: rect.left, top: rect.top, width: canvas.clientWidth, height: canvas.clientHeight };
       }
     };
     updateCanvasRect();
@@ -190,19 +197,30 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
   // 持续重绘（视图变换通过 viewRef 实时读取）。回放期间交给回放循环渲染，这里空转。
   // 套索预览：render 每帧清空 brush 层（当前一笔层），之后把圈选中的套索画上去，
   // 跟随视图缩放/平移（applyViewTransform 与 render 内一致）。
+  //
+  // 脏标记：画面不变时跳过整帧（3 次全屏 clearRect + 4 次全屏 drawImage 是白干）。
+  // 依赖变化（播放进度/用户操作/轮廓开关）→ effect 重建 → 置脏；
+  // ref 变化（视图变换/当前笔画/套索）由事件处理器显式 markDirty。
+  // 录制中例外：每帧合成（captureStream 只捕获画布变化，内容静止时录出来是冻帧）。
+  const dirtyRef = useRef(true);
+  const markDirty = useCallback(() => { dirtyRef.current = true; }, []);
+
   const drawLassoPreview = useCallback(() => {
+    markDirty(); // 圈选中/圈选结束（含 commitLasso 后 mode 已复位）都刷一帧
     if (gestureModeRef.current !== 'lasso') return;
     const canvas = brushRef.current;
-    const rect = canvasRectRef.current;
     const ctx = canvas?.getContext('2d');
-    if (!canvas || !ctx || !rect) return;
+    if (!canvas || !ctx) return;
+    // 尺寸取实时值（clientWidth/Height 与 renderLayers 同口径），不用可能过期的缓存
+    const cssW = canvas.clientWidth, cssH = canvas.clientHeight;
+    if (cssW === 0 || cssH === 0) return;
     const pts = lassoPointsRef.current;
     if (pts.length < 2) return;
     const dpr = window.devicePixelRatio || 1;
     const s = viewRef.current.scale;
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    applyViewTransform(ctx, dpr, rect.width, rect.height, viewRef.current);
+    applyViewTransform(ctx, dpr, cssW, cssH, viewRef.current);
     ctx.beginPath();
     ctx.moveTo(pts[0][0], pts[0][1]);
     for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
@@ -215,22 +233,27 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.restore();
-  }, [brushRef]);
+  }, [brushRef, markDirty]);
 
   useEffect(() => {
+    // 依赖变化 = 渲染输入变了（effect 重建），先置脏保证至少画一帧
+    dirtyRef.current = true;
     let animationId: number;
     const draw = () => {
       if (!replayRef.current?.active) {
-        renderRef.current({
-          drawing,
-          currentStep: state.currentStep,
-          stepProgress: state.progress,
-          showOutline: state.showOutline,
-          userActions,
-          currentStroke: currentStrokeRef.current,
-          view: viewRef.current
-        });
-        drawLassoPreview();
+        if (dirtyRef.current) {
+          dirtyRef.current = false;
+          renderRef.current({
+            drawing,
+            currentStep: state.currentStep,
+            stepProgress: state.progress,
+            showOutline: state.showOutline,
+            userActions,
+            currentStroke: currentStrokeRef.current,
+            view: viewRef.current
+          });
+          drawLassoPreview();
+        }
         // 录制中（非回放，如录用户实时绘制）：每帧合成到离屏画布供 captureStream 捕获。
         // 回放+录制时由回放循环负责合成，这里不重复。
         if (recorderRef.current) compositeForRecord();
@@ -423,11 +446,20 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
     gestureModeRef.current = 'none';
   }, [drawing.name]);
 
+  // 实时画布 rect：直接读 DOM，不依赖缓存（分栏布局下画布尺寸会变，
+  // 缓存过期会让 屏幕->图像 坐标整体偏移/缩放，笔画和套索都画错位置）
+  const liveRect = useCallback((): { left: number; top: number; width: number; height: number } | null => {
+    const cv = brushRef.current;
+    if (!cv) return canvasRectRef.current;
+    const r = cv.getBoundingClientRect();
+    return { left: r.left, top: r.top, width: cv.clientWidth, height: cv.clientHeight };
+  }, [brushRef]);
+
   const toImage = useCallback((clientX: number, clientY: number): [number, number] | null => {
-    const rect = canvasRectRef.current;
+    const rect = liveRect();
     if (!rect) return null;
     return toImagePoint(clientX, clientY, rect.left, rect.top, rect.width, rect.height, viewRef.current);
-  }, []);
+  }, [liveRect]);
 
   // 收尾当前笔画：抽稀 + 直线化后入栈（与竖屏详情/小程序端一致）
   const commitStroke = useCallback(() => {
@@ -447,75 +479,117 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
 
   const strokeCount = userActions.filter(a => a.kind === 'stroke').length;
 
-  // 油漆桶
+  // 油漆桶/套索的异步填充任务 id：输入变了（画了新笔画、换了步骤/进度、撤销）就
+  // 作废在途任务——旧 underlay 是旧线条画的墙，算出来的区域对新画面是错的。
+  // 回调里用 resId !== fillTaskIdRef.current 判定作废（-1 = 无有效在途任务）。
+  const fillTaskIdRef = useRef(-1);
+  useEffect(() => {
+    fillTaskIdRef.current = -1;
+  }, [userActions, drawing, state.currentStep, state.progress]);
+
+  // 油漆桶（异步）：
+  //  0) 点中线条 -> 复制换色（同步探针，快）
+  //  1) 点在已涂区域（且墙没变过）-> 复用旧掩码直接叠色（同步，快）
+  //  2) 否则对当前线条墙做漫水（重 CPU 活）：先提示"填充中…"，下一任务再算，
+  //     期间画面/指针不冻；输入变化（新笔画/换步/撤销）会作废在途任务。
   const applyFill = useCallback((clientX: number, clientY: number) => {
     const rect = canvasRectRef.current;
     if (!rect) return;
-    const dpr = window.devicePixelRatio || 1;
     const p = toImagePoint(clientX, clientY, rect.left, rect.top, rect.width, rect.height, viewRef.current);
     if (!p) return;
-    const px = p[0] * dpr, py = p[1] * dpr;
 
-    const recolor = pickLineForRecolor(drawing, userActions, { cssW: rect.width, cssH: rect.height, dpr }, p[0], p[1], strokeColor, state.currentStep, state.progress);
+    const recolor = pickLineForRecolor(drawing, userActions, { cssW: rect.width, cssH: rect.height, dpr: window.devicePixelRatio || 1 }, p[0], p[1], strokeColor, state.currentStep, state.progress);
     if (recolor) { pushAction({ kind: 'stroke', stroke: recolor }); return; }
 
+    // 快速路径：命中同墙版本的已涂区域 -> 复用掩码
     for (let i = userActions.length - 1; i >= 0; i--) {
       const a = userActions[i];
       if (a.kind !== 'fill') continue;
       if (a.fill.strokeCount !== strokeCount) continue;
-      if (isPointInMask(a.fill.mask, px, py)) {
-        const fill: UserFill = { key: `fill-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, seed: p, color: strokeColor, mask: a.fill.mask, strokeCount };
+      if (isPointInMask(a.fill.mask, p[0] * a.fill.dprEff, p[1] * a.fill.dprEff)) {
+        const fill: UserFill = { key: `fill-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, seed: p, color: strokeColor, mask: a.fill.mask, dprEff: a.fill.dprEff, maskBBox: a.fill.maskBBox, strokeCount };
         pushAction({ kind: 'fill', fill });
         return;
       }
     }
 
-    const under = buildUnderlay({ cssW: rect.width, cssH: rect.height, dpr }, drawing, userActions, state.currentStep, state.progress);
+    // 漫水路径：提示 + 下一任务计算
+    showFillHint('填充中…');
+    const dprEff = getFillDpr(rect.width, rect.height, window.devicePixelRatio || 1);
+    const under = buildUnderlay({ cssW: rect.width, cssH: rect.height, dpr: window.devicePixelRatio || 1 }, drawing, userActions, state.currentStep, state.progress);
     if (!under) return;
-    const res = floodFill(under, px, py);
-    if (!res.ok) {
-      if (res.reason === 'border') showFillHint('这个区域不封闭（线条有缺口），颜色会流出去');
-      else if (res.reason === 'online') showFillHint('点这里的是线条，请点在线条围出的空白处');
-      return;
-    }
-    const fill: UserFill = { key: `fill-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, seed: p, color: strokeColor, mask: res.canvas, strokeCount };
-    pushAction({ kind: 'fill', fill });
+    const id = requestFloodFill(under.canvas, p[0] * dprEff, p[1] * dprEff, (resId, res) => {
+      if (resId !== fillTaskIdRef.current) return; // 输入变过，结果作废
+      if (!res.ok) {
+        if (res.reason === 'border') showFillHint('这个区域不封闭（线条有缺口），颜色会流出去');
+        else if (res.reason === 'online') showFillHint('点这里的是线条，请点在线条围出的空白处');
+        return;
+      }
+      const d = under.dprEff;
+      const fill: UserFill = {
+        key: `fill-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        seed: p,
+        color: strokeColor,
+        mask: res.canvas,
+        dprEff: d,
+        maskBBox: { minX: res.bbox.minX / d, minY: res.bbox.minY / d, maxX: res.bbox.maxX / d, maxY: res.bbox.maxY / d },
+        strokeCount
+      };
+      setFillHint(null); // 成功：撤掉"填充中…"
+      pushAction({ kind: 'fill', fill });
+    });
+    fillTaskIdRef.current = id;
   }, [drawing, userActions, strokeColor, showFillHint, strokeCount, pushAction, state.currentStep, state.progress]);
 
-  // 套索填充收尾：套索点列（图像 CSS 像素）与可见线条取交集，
+  // 套索填充收尾（异步）：套索点列（图像 CSS 像素）与可见线条取交集，
   // 封闭在区域内的块填入当前色（区域外/不封闭部分不填，与油漆桶共用"墙"）。
   // 不做"复用旧掩码"捷径：套索没有单一落点可判定"点在哪个已涂区域"，
-  // 直接重算掩码（同油漆桶一次 flood 的开销），结果永远正确。
+  // 直接重算掩码；重计算走下一任务（不冻画面），输入变化作废在途任务。
   const commitLasso = useCallback(() => {
     const pts = lassoPointsRef.current;
     lassoPointsRef.current = [];
-    // 实时取画布位置尺寸（不信任可能过期的 canvasRectRef）：
-    // 分栏布局下画布尺寸会变，记录过期会导致套索/笔画坐标整体错位
-    const canvas = brushRef.current;
-    const rect = canvas ? canvas.getBoundingClientRect() : canvasRectRef.current;
+    const rect = liveRect();
     if (!rect || pts.length < 3) return;
     const dpr = window.devicePixelRatio || 1;
+    const dprEff = getFillDpr(rect.width, rect.height, dpr);
 
+    showFillHint('填充中…');
     const under = buildUnderlay({ cssW: rect.width, cssH: rect.height, dpr }, drawing, userActions, state.currentStep, state.progress);
     if (!under) return;
-    const res = lassoFill(under, pts, dpr);
-    if (!res.ok) {
-      if (res.reason === 'empty') showFillHint('套索区域太小');
-      else if (res.reason === 'nothing') showFillHint('圈住的区域没有被线条封闭（线条有缺口）');
-      return;
-    }
-    // 落点取套索内首个掩码像素（回放/拾取参考点），否则取套索首点
-    const mctx = res.canvas.getContext('2d');
-    let seed: [number, number] = pts[0];
-    if (mctx) {
-      const md = mctx.getImageData(0, 0, res.canvas.width, res.canvas.height).data;
-      for (let i = 0; i < md.length; i += 4) {
-        if (md[i + 3] >= 128) { seed = [i / 4 % res.canvas.width / dpr, Math.floor(i / 4 / res.canvas.width) / dpr]; break; }
+    // 契约（单一坐标系）：pts 是图像 CSS 像素，*dprEff 与 underlay（cssW*dprEff 画布）同空间
+    const physPts = pts.map(p => [p[0] * dprEff, p[1] * dprEff] as [number, number]);
+    const id = requestLassoFill(under.canvas, physPts, (resId, res) => {
+      if (resId !== fillTaskIdRef.current) return; // 输入变过，结果作废
+      if (!res.ok) {
+        if (res.reason === 'empty') showFillHint('套索区域太小');
+        else if (res.reason === 'nothing') showFillHint('圈住的区域没有被线条封闭（线条有缺口）');
+        return;
       }
-    }
-    const fill: UserFill = { key: `fill-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, seed, color: strokeColor, mask: res.canvas, strokeCount };
-    pushAction({ kind: 'fill', fill });
-  }, [drawing, userActions, strokeColor, showFillHint, strokeCount, pushAction, state.currentStep, state.progress]);
+      // 落点取套索内首个掩码像素（回放/拾取参考点），否则取套索首点
+      const mctx = res.canvas.getContext('2d');
+      let seed: [number, number] = pts[0];
+      if (mctx) {
+        const md = mctx.getImageData(0, 0, res.canvas.width, res.canvas.height).data;
+        const mw = res.canvas.width;
+        for (let i = 0; i < md.length; i += 4) {
+          if (md[i + 3] >= 128) { seed = [(i / 4 % mw) / dprEff, Math.floor(i / 4 / mw) / dprEff]; break; }
+        }
+      }
+      // 区域包围盒：取套索点列的 bbox（图像坐标）。掩码 ⊆ 套索多边形 ⊆ 其 bbox，
+      // 预筛只要求"可能命中"，超集无害
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const [x, y] of pts) {
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+      const fill: UserFill = { key: `fill-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, seed, color: strokeColor, mask: res.canvas, dprEff: under.dprEff, maskBBox: { minX, minY, maxX, maxY }, strokeCount };
+      setFillHint(null); // 成功：撤掉"填充中…"
+      pushAction({ kind: 'fill', fill });
+    });
+    fillTaskIdRef.current = id;
+  }, [drawing, userActions, strokeColor, showFillHint, strokeCount, pushAction, state.currentStep, state.progress, liveRect]);
 
   // 橡皮擦：整笔擦除
   const eraseAt = useCallback((clientX: number, clientY: number) => {
@@ -587,12 +661,13 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
       if (drawingMode) {
         if (currentStrokeRef.current) {
           if (currentStrokeRef.current.points.length > 1) commitStroke();
-          else { currentStrokeRef.current = null; drawPointerIdRef.current = null; }
+          else { currentStrokeRef.current = null; drawPointerIdRef.current = null; markDirty(); }
         }
         // 套索中落下第二指：放弃圈选，交给缩放/平移
         if (gestureModeRef.current === 'lasso') {
           lassoPointsRef.current = [];
           drawPointerIdRef.current = null;
+          markDirty();
         }
         const [a, b] = pointers;
         const midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2;
@@ -625,6 +700,7 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
         lassoPointsRef.current = [p];
         drawPointerIdRef.current = e.pointerId; // move/up 靠它识别"是哪根手指在圈"
         gestureModeRef.current = 'lasso';
+        markDirty(); // 首个圈选点立即预览
       } else if (strokeType === 'eraser') {
         eraseAt(e.clientX, e.clientY);
         gestureModeRef.current = 'erase';
@@ -637,11 +713,12 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
         currentStrokeRef.current = { points: [p], width: strokeWidth, color: strokeColor, type: strokeType };
         drawPointerIdRef.current = e.pointerId;
         gestureModeRef.current = 'draw';
+        markDirty(); // 起点圆点立即显示
       }
     } else {
       gestureModeRef.current = 'pan';
     }
-  }, [drawingMode, strokeWidth, strokeColor, strokeType, toImage, applyFill, eraseAt, applyColorPick, commitStroke]);
+  }, [drawingMode, strokeWidth, strokeColor, strokeType, toImage, applyFill, eraseAt, applyColorPick, commitStroke, markDirty]);
 
   // 指针移动
   const handlePointerMove = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -662,6 +739,7 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
         if (ps.dist > 0 && dist > 0) {
           const newScale = clampScale((ps.view.scale * dist) / ps.dist);
           viewRef.current = zoomAnchored(ps.view, newScale, ps.cx, ps.cy);
+          markDirty();
         }
       }
       return;
@@ -672,6 +750,7 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
       if (!stored) return;
       viewRef.current = { ...viewRef.current, tx: viewRef.current.tx + (e.clientX - stored.x), ty: viewRef.current.ty + (e.clientY - stored.y) };
       stored.x = e.clientX; stored.y = e.clientY;
+      markDirty();
       return;
     }
 
@@ -689,6 +768,7 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
           const midX = (pointers[0].x + pointers[1].x) / 2 - rect.left - rect.width / 2;
           const midY = (pointers[0].y + pointers[1].y) / 2 - rect.top - rect.height / 2;
           viewRef.current = { scale: newScale, tx: anchored.tx + (midX - ps.cx), ty: anchored.ty + (midY - ps.cy) };
+          markDirty();
         }
       }
       return;
@@ -700,19 +780,35 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
       if (p) {
         const pts = lassoPointsRef.current;
         const last = pts[pts.length - 1];
-        // 抽稀：距上一个点 ≥1.5px 才追加，避免点过密拖慢填充
-        if (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) >= 1.5) pts.push(p);
+        if (last) {
+          const jump = Math.hypot(p[0] - last[0], p[1] - last[1]);
+          // 防呆：相邻点距离超过画布对角线一半 = 坏坐标事件（鼠标物理上不可能），
+          // 丢弃，否则单个野点会把套索多边形撑成跨画布的大块
+          const rect = liveRect();
+          const diag = rect ? Math.hypot(rect.width, rect.height) / 2 : Infinity;
+          if (jump > diag) return;
+        }
+        // 抽稀：≥1.5 屏幕像素才追加（图像坐标按当前 scale 折算），
+        // 避免点过密拖慢填充，放大视图下圈选形状不失真
+        const minDist = 1.5 / viewRef.current.scale;
+        if (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) >= minDist) {
+          pts.push(p);
+          markDirty();
+        }
       }
       return;
     }
 
     if (mode === 'draw' && currentStrokeRef.current && e.pointerId === drawPointerIdRef.current) {
       const p = toImage(e.clientX, e.clientY);
-      if (p) currentStrokeRef.current.points.push(p);
+      if (p) {
+        currentStrokeRef.current.points.push(p);
+        markDirty();
+      }
     }
 
     if (mode === 'erase') eraseAt(e.clientX, e.clientY);
-  }, [toImage, eraseAt]);
+  }, [toImage, eraseAt, liveRect, markDirty]);
 
   // 指针抬起
   const handlePointerUp = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -748,10 +844,11 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
         drawPointerIdRef.current = null;
         gestureModeRef.current = 'none';
       }
+      markDirty(); // 圈选结束：清掉 brush 层上的套索预览
     } else if ((mode === 'pan' || mode === 'erase') && remaining === 0) {
       gestureModeRef.current = 'none';
     }
-  }, [commitStroke, commitLasso]);
+  }, [commitStroke, commitLasso, markDirty]);
 
   // 撤销
   const handleUndo = useCallback(() => {
@@ -795,7 +892,8 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
   const handleViewReset = useCallback(() => {
     viewRef.current = { ...IDENTITY_VIEW };
     pinchStartRef.current = null;
-  }, []);
+    markDirty();
+  }, [markDirty]);
 
   // 滚轮缩放
   useEffect(() => {
@@ -809,10 +907,11 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
       const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
       const newScale = clampScale(view.scale * factor);
       viewRef.current = zoomAnchored(view, newScale, e.clientX - rect.left - rect.width / 2, e.clientY - rect.top - rect.height / 2);
+      markDirty();
     };
     canvas.addEventListener('wheel', onWheel, { passive: false });
     return () => canvas.removeEventListener('wheel', onWheel);
-  }, [brushRef]);
+  }, [brushRef, markDirty]);
 
   // 禁止浏览器右键菜单（绘制模式下右键=平移）。
   // document 级【捕获阶段】监听：事件从 document 向下派发时先经过这里，早于任何子元素
@@ -830,13 +929,15 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
   const handleRightPanUp = useCallback(() => {
     rightPanRef.current.active = false;
     gestureModeRef.current = 'none';
-  }, []);
+    markDirty();
+  }, [markDirty]);
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
       const rp = rightPanRef.current;
       if (!rp.active) return;
       viewRef.current = { ...viewRef.current, tx: viewRef.current.tx + (e.clientX - rp.x), ty: viewRef.current.ty + (e.clientY - rp.y) };
       rp.x = e.clientX; rp.y = e.clientY;
+      markDirty();
     };
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', handleRightPanUp);
@@ -844,7 +945,7 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
       document.removeEventListener('mousemove', onMove);
       document.removeEventListener('mouseup', handleRightPanUp);
     };
-  }, [handleRightPanUp]);
+  }, [handleRightPanUp, markDirty]);
 
   // 保存图片
   const handleExport = useCallback(() => {
@@ -934,6 +1035,31 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
     }
   }, [selectDrawing]);
 
+  // 图片转换：选一张图 -> 提取线稿分步 -> 设为当前绘制图案（替换右侧，selectDrawing 会确认）。
+  // 边缘提取/骨架化是同步重计算（限 600x600 后通常 0.5~2s），期间显示 loading 徽标；
+  // 先让出一帧（rAF）保证 loading 渲染出来再算，避免"点了没反应、直接卡住"。
+  const handleImageFile = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = ''; // 允许重复选同一文件
+    if (!file) return;
+    setConverting(true);
+    // 让出一帧：loading 状态先渲染上屏，再进入同步计算
+    await new Promise<void>(r => requestAnimationFrame(() => r()));
+    try {
+      const d = await imageToDrawing(file);
+      selectDrawing(d);
+    } catch (err) {
+      console.error('图片转换失败:', err);
+      if ((err as Error)?.message === 'no-lines') {
+        alert('没能从图片里提取到有效线条，试试对比更强的线稿/黑白图');
+      } else {
+        alert('图片转换失败，请换一张图试试');
+      }
+    } finally {
+      setConverting(false);
+    }
+  }, [selectDrawing]);
+
   const currentStepData = drawing.steps[state.currentStep];
   const globalProgress = getGlobalProgress();
 
@@ -1014,15 +1140,28 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
               <span className="fill-hint-text">{fillHint}</span>
             </div>
           )}
-          {/* 回放/录制状态徽标 */}
-          {(replaying || recording) && (
+          {/* 状态徽标：图片转换中 / 回放中 / 录制中 */}
+          {(converting || replaying || recording) && (
             <div className="studio-status-badge">
-              {recording ? '● 录制中' : '▶ 回放中'}
+              {converting ? '⏳ 图片转换中…' : recording ? '● 录制中' : '▶ 回放中'}
             </div>
           )}
         </div>
 
         <aside className="studio-right">
+          <button
+            className={`studio-save-btn ${converting ? 'converting' : ''}`}
+            onClick={() => imageInputRef.current?.click()}
+            disabled={converting}
+            title="上传一张图片，自动提取线稿并分步，设为当前图案"
+          >
+            <svg className="tool-btn-icon" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <circle cx="8.5" cy="8.5" r="1.5" fill="currentColor" stroke="none" />
+              <path d="m21 15-5-5L5 21" />
+            </svg>
+            <span>{converting ? '转换中…' : '图转线稿'}</span>
+          </button>
           <button className="studio-save-btn" onClick={handleExport} title="保存图片">
             <img className="tool-btn-icon" src={saveIcon} alt="保存图片" />
             <span>保存</span>
@@ -1068,6 +1207,13 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
             accept="application/json,.json"
             style={{ display: 'none' }}
             onChange={handleImportFile}
+          />
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"
+            style={{ display: 'none' }}
+            onChange={handleImageFile}
           />
         </aside>
       </div>

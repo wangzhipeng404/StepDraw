@@ -10,6 +10,7 @@ import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import com.stepdraw.android.data.Tool
 import com.stepdraw.android.viewmodel.DrawingViewModel
 import kotlin.math.hypot
 
@@ -50,8 +51,8 @@ class CanvasHostView @JvmOverloads constructor(
     private var historyFp = ""
     private var brushFp = ""
 
-    // 手势状态机（判定逻辑与 ipad 的 DrawingGestureView 一致）
-    private enum class Gesture { NONE, DRAW, PAN, PINCH }
+    // 手势状态机（判定逻辑与 ipad 的 DrawingGestureView 一致，外加 4 种工具手势）
+    private enum class Gesture { NONE, DRAW, PAN, PINCH, LASSO, ERASE }
     private var gesture = Gesture.NONE
     private val pointers = HashMap<Int, android.graphics.PointF>()   // pointerId -> 层坐标
     private var drawPointerId = -1
@@ -99,11 +100,27 @@ class CanvasHostView @JvmOverloads constructor(
         if (frameCallback == null) {
             val cb = object : Choreographer.FrameCallback {
                 override fun doFrame(frameTimeNanos: Long) {
-                    viewModel?.tick()
-                    rebuildLayers()
-                    onFrame?.invoke()
-                    if (attached) {
-                        Choreographer.getInstance().postFrameCallback(this)
+                    // 先保证下一帧会执行，再干活。
+                    // 三段各自独立 try/catch：tick（推进动画+建引导/完成缓存）或
+                    // rebuildLayers（分配全分辨率层位图）抛异常（OOM / NPE / 渲染错误）
+                    // 都不能波及 onFrame。onFrame 是同步"加载遮罩/缩放指示/步骤提示"的
+                    // 唯一每帧入口——若它被前面的异常跳过，这些 UI 就永久卡住
+                    // （表现为选图案后"一直显示图案加载中"）。必须每帧无条件执行。
+                    if (attached) Choreographer.getInstance().postFrameCallback(this)
+                    try {
+                        viewModel?.tick()
+                    } catch (t: Throwable) {
+                        android.util.Log.e("CanvasHostView", "tick error", t)
+                    }
+                    try {
+                        rebuildLayers()
+                    } catch (t: Throwable) {
+                        android.util.Log.e("CanvasHostView", "rebuild error", t)
+                    }
+                    try {
+                        onFrame?.invoke()
+                    } catch (t: Throwable) {
+                        android.util.Log.e("CanvasHostView", "onFrame error", t)
                     }
                 }
             }
@@ -196,6 +213,12 @@ class CanvasHostView @JvmOverloads constructor(
                 viewModel?.endStroke()
                 drawPointerId = -1
             }
+            if (gesture == Gesture.LASSO) {
+                // 套索中落下第二指：放弃圈选（与 web 一致），交给缩放
+                viewModel?.engine?.lassoPoints?.clear()
+                viewModel?.engine?.markContentDirty()
+                drawPointerId = -1
+            }
             if (lastPinchDist <= 0f) {
                 val it = pointers.values.iterator()
                 val a = it.next()
@@ -216,10 +239,37 @@ class CanvasHostView @JvmOverloads constructor(
             return
         }
         if (viewModel?.drawingMode == true) {
-            if (gesture != Gesture.DRAW) {
-                gesture = Gesture.DRAW
-                drawPointerId = entry.key
-                viewModel?.beginStroke(entry.value.x, entry.value.y)
+            // 按当前工具分发（与 web handlePointerDown 的 drawingMode 分支一致）
+            when (viewModel?.tool) {
+                Tool.FILL -> {
+                    viewModel?.applyFill(entry.value.x, entry.value.y)
+                    gesture = Gesture.NONE   // 点一下即完成，不进入持续手势
+                }
+                Tool.LASSOFILL -> {
+                    if (gesture != Gesture.LASSO) {
+                        gesture = Gesture.LASSO
+                        drawPointerId = entry.key
+                        viewModel?.beginLasso(entry.value.x, entry.value.y)
+                    }
+                }
+                Tool.ERASER -> {
+                    if (gesture != Gesture.ERASE) {
+                        gesture = Gesture.ERASE
+                        drawPointerId = entry.key
+                    }
+                    viewModel?.eraseAt(entry.value.x, entry.value.y)
+                }
+                Tool.COLORPICK -> {
+                    viewModel?.applyColorPick(entry.value.x, entry.value.y)
+                    gesture = Gesture.NONE
+                }
+                else -> {   // 绘制类（钢笔/铅笔/马克/毛笔）
+                    if (gesture != Gesture.DRAW) {
+                        gesture = Gesture.DRAW
+                        drawPointerId = entry.key
+                        viewModel?.beginStroke(entry.value.x, entry.value.y)
+                    }
+                }
             }
         } else {
             if (gesture != Gesture.PAN) {
@@ -247,6 +297,17 @@ class CanvasHostView @JvmOverloads constructor(
                 if (entry.key == drawPointerId) {
                     viewModel?.extendStroke(entry.value.x, entry.value.y)
                 }
+            }
+
+            Gesture.LASSO -> {
+                if (entry.key == drawPointerId) {
+                    viewModel?.extendLasso(entry.value.x, entry.value.y)
+                }
+            }
+
+            Gesture.ERASE -> {
+                // 橡皮擦拖过即擦（与 web 一致）
+                viewModel?.eraseAt(entry.value.x, entry.value.y)
             }
 
             Gesture.NONE -> {}
@@ -279,6 +340,21 @@ class CanvasHostView @JvmOverloads constructor(
             return
         }
 
+        if (gesture == Gesture.LASSO) {
+            // 圈选抬手：≥3 点提交填充，否则当点击丢弃
+            val stillThere = pointers.containsKey(drawPointerId)
+            if (!stillThere) {
+                viewModel?.commitLasso()
+                gesture = Gesture.NONE
+                drawPointerId = -1
+            }
+            return
+        }
+
+        if (gesture == Gesture.ERASE && pointers.isEmpty()) {
+            gesture = Gesture.NONE
+        }
+
         if (gesture == Gesture.PAN && pointers.isEmpty()) {
             gesture = Gesture.NONE
         }
@@ -289,43 +365,56 @@ class CanvasHostView @JvmOverloads constructor(
     private fun rebuildLayers() {
         val engine = viewModel?.engine ?: return
         if (width <= 0 || height <= 0) return
-        if (bmpW != width || bmpH != height) {
-            // 尺寸变化 → 重建三层位图
+        if (bmpW != width || bmpH != height || outlineBmp == null || historyBmp == null || brushBmp == null) {
+            // 尺寸变化（或上一次分配失败留下空位图）→ 重建三层位图。
+            // 先分配到局部变量、三张全部成功才提交到字段：任一分配抛 OOM 时
+            // 不改动 bmpW/bmpH，下帧会重试，且不会留下"部分位图为 null"的
+            // 半初始化状态（那种状态会让 Canvas(xxx!!) 每帧 NPE、永久卡死渲染）。
             recycleBitmaps()
             val w = width
             val h = height
+            val o = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val hist = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val br = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            outlineBmp = o
+            historyBmp = hist
+            brushBmp = br
             bmpW = w
             bmpH = h
-            outlineBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            historyBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            brushBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             outlineFp = ""
             historyFp = ""
             brushFp = ""
         }
 
-        // outline 层（视图变化只影响 blit，这里指纹不含 view，避免每次缩放都重绘全层）
-        val fpOutline = "o|${engine.drawingID}|${engine.currentStep}|${engine.stepProgress}|${if (engine.showGuide) 1 else 0}"
+        val oBmp = outlineBmp ?: return
+        val hBmp = historyBmp ?: return
+        val bBmp = brushBmp ?: return
+
+        // outline 层（含用户填充；contentVersion 变了要重绘。视图变化只影响 blit，指纹不含 view）
+        val fpOutline =
+            "o|${engine.drawingID}|${engine.currentStep}|${engine.stepProgress}|${if (engine.showGuide) 1 else 0}|${engine.contentVersion}"
         if (fpOutline != outlineFp) {
-            val cv = Canvas(outlineBmp!!)
+            val cv = Canvas(oBmp)
             engine.drawOutline(cv)
             outlineFp = fpOutline
         }
 
-        // history 层
-        val fpHistory = "h|${engine.drawingID}|${engine.userStrokes.size}|${engine.contentVersion}"
+        // history 层（用户笔画）
+        val fpHistory = "h|${engine.drawingID}|${engine.userActions.size}|${engine.contentVersion}"
         if (fpHistory != historyFp) {
-            val cv = Canvas(historyBmp!!)
+            val cv = Canvas(hBmp)
             engine.drawHistory(cv)
             historyFp = fpHistory
         }
 
-        // brush 层
+        // brush 层（正在画的一笔 + 套索圈选预览）
         val live = engine.liveStroke
-        val fpBrush = "b|${if (live == null) 0 else live.points.size}"
+        val fpBrush = "b|${if (live == null) 0 else live.points.size}|${engine.lassoPoints.size}"
         if (fpBrush != brushFp) {
-            val cv = Canvas(brushBmp!!)
+            val cv = Canvas(bBmp)
             engine.drawBrush(cv)
+            // 套索预览画在 brush 层（跟随视图），无套索时不画
+            engine.drawLassoPreview(cv)
             brushFp = fpBrush
         }
 

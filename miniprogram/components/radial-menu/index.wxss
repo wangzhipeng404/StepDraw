@@ -1,0 +1,121 @@
+.rm-root {
+  position: fixed;
+  width: 1px; /* 修复：不能为 0 */
+  height: 1px;
+  z-index: 900;
+  overflow: visible; /* 修复：允许子元素超出 */
+}
+
+.rm-mask {
+  position: fixed;
+  left: 0; top: 0; right: 0; bottom: 0;
+  background: rgba(0, 0, 0, 0.3);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s ease;
+  z-index: 1;
+}
+
+.rm-mask-show {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.rm-fan {
+  position: absolute;
+  background: #e6e6ec;
+  transform-origin: 50% 50%;
+  transform: scale(0);
+  opacity: 0;
+  transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.2s ease;
+  z-index: 2;
+}
+
+.rm-fan.in {
+  transform: scale(1);
+  opacity: 1;
+}
+
+.rm-wedge {
+  position: absolute;
+  background: #fff;
+  transform-origin: 50% 50%;
+  transform: scale(0);
+  opacity: 0;
+  transition: transform 0.34s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.2s ease;
+  z-index: 3;
+  padding: 0; margin: 0; border: none;
+  line-height: 1; font-size: 0; color: transparent;
+  display: block; box-shadow: none;
+}
+
+.rm-wedge.in {
+  transform: scale(1);
+  opacity: 1;
+}
+
+/* 修复 button 默认样式 */
+.rm-wedge-btn {
+  background: transparent !important;
+  border-radius: 0 !important;
+  padding: 0 !important; margin: 0 !important;
+  line-height: 1 !important; font-size: 0 !important; color: transparent !important;
+  display: block !important;
+}
+.rm-wedge-btn::after {
+  display: none !important;
+}
+
+.rm-wedge.in {
+  filter: drop-shadow(0 4rpx 10rpx rgba(0, 0, 0, 0.16));
+}
+
+.rm-wedge.active {
+  background: #f6edff;
+}
+
+.rm-wedge.active.in {
+  /* 修复：drop-shadow 描边参数 */
+  filter: drop-shadow(0 0 3rpx 3rpx #aa3bff), drop-shadow(0 4rpx 10rpx rgba(0, 0, 0, 0.16));
+}
+
+.rm-wedge:active {
+  background: #f2f2f2;
+}
+
+.rm-icon {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+  z-index: 4;
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+.rm-icon.in {
+  opacity: 1;
+}
+
+.rm-glyph {
+  width: 100%;
+  height: 100%;
+}
+
+.rm-text {
+  font-size: 34rpx;
+  color: #333;
+  line-height: 1;
+  font-weight: 600;
+}
+
+.rm-swatch {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  border: 2rpx solid rgba(0, 0, 0, 0.15);
+  box-sizing: border-box;
+}

@@ -1,0 +1,42 @@
+<view class="rm-root" style="left:{{anchorX}}px; top:{{anchorY}}px;">
+  <view class="rm-mask {{open ? 'rm-mask-show' : ''}}" catchtap="onMaskTap"></view>
+
+  <view wx:if="{{R > 0}}" class="rm-fan {{open ? 'in' : ''}}" style="{{fanStyle}}"></view>
+
+  <block wx:for="{{flat}}" wx:key="key">
+    <button
+      wx:if="{{item.tag === 'share'}}"
+      class="rm-wedge rm-wedge-btn {{open ? 'in' : ''}} {{item.active ? 'active' : ''}}"
+      style="{{item.style}}"
+      open-type="share"
+      data-key="{{item.key}}"
+      catchtap="onTapItem"
+    >
+      <view class="rm-icon {{open ? 'in' : ''}}" style="{{item.iconStyle}}">
+        <image class="rm-glyph" src="{{item.icon}}" mode="aspectFit"></image>
+      </view>
+    </button>
+    <view
+      wx:else
+      class="rm-wedge {{open ? 'in' : ''}} {{item.active ? 'active' : ''}}"
+      style="{{item.style}}"
+      data-key="{{item.key}}"
+      catchtap="onTapItem"
+    >
+      <view class="rm-icon {{open ? 'in' : ''}}" style="{{item.iconStyle}}">
+        <view
+          wx:if="{{item.color}}"
+          class="rm-swatch"
+          style="width:{{item.size || 40}}rpx;height:{{item.size || 40}}rpx;background:{{item.color}};"
+        ></view>
+        <text wx:elif="{{item.text}}" class="rm-text">{{item.text}}</text>
+        <image
+          wx:else
+          class="rm-glyph"
+          src="{{item.active && item.iconActive ? item.iconActive : item.icon}}"
+          mode="aspectFit"
+        ></image>
+      </view>
+    </view>
+  </block>
+</view>

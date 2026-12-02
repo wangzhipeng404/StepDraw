@@ -113,7 +113,7 @@ fun floodFill(underlay: Bitmap, seedX: Int, seedY: Int): FillResult {
                     (y > 0 && visited[p - w] == 1.toByte()) ||
                     (y < h - 1 && visited[p + w] == 1.toByte())
             }
-            if (hit) mask[p] = 255
+            if (hit) mask[p] = 255.toByte()
         }
     }
     return FillResult.Ok(mask, w, h)
@@ -200,7 +200,7 @@ fun lassoFill(underlay: Bitmap, points: List<PointF>): FillResult {
         if (baseWall[i] == 1.toByte()) continue
         if (inLasso[i] != 1.toByte()) continue
         if (outside[i] == 1.toByte()) continue
-        mask[i] = 255
+        mask[i] = 255.toByte()
         filled++
     }
     if (filled == 0) return FillResult.Fail("nothing")

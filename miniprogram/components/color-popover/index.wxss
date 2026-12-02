@@ -1,0 +1,55 @@
+/* 颜色 Popover：位置/宽度由 JS 内联定（锚到"颜色"按钮上方），直接显示（无遮罩、无动画）。
+   面板透明但带边缘阴影 + 极浅边框（同 popover 面板质感）；圆角 10px 贴合内部 color-picker 卡片(.cp 20rpx)。 */
+.cpp-panel {
+  position: fixed;
+  z-index: 999;
+  border-radius: 10px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.04); /* 柔和边缘阴影，同 popover */
+  border: 1px solid rgba(0, 0, 0, 0.06); /* 极浅边框增加边缘质感 */
+  /* 透明背景：让内部 color-picker 承载白色；阴影/边框由本层提供 */
+}
+
+/* 三角箭头：指向"颜色"按钮。bottom=在面板下方朝下（面板在按钮上方），top=在面板上方朝上。 */
+.cpp-arrow {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  background: #fff;
+  transform: rotate(45deg);
+  z-index: 1;
+}
+
+.cpp-arrow.bottom {
+  bottom: -7px;
+  margin-left: -7px;
+  border-right: 1px solid rgba(0, 0, 0, 0.06);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+.cpp-arrow.top {
+  top: -7px;
+  margin-left: -7px;
+  border-left: 1px solid rgba(0, 0, 0, 0.06);
+  border-top: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+/* 收起按钮：面板右上角，点击关闭（无确认按钮，收起即当前色） */
+.cpp-close {
+  position: absolute;
+  top: 6rpx;
+  right: 6rpx;
+  z-index: 2;
+  width: 56rpx;
+  height: 56rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 44rpx;
+  line-height: 1;
+  color: #999;
+  border-radius: 50%;
+}
+
+.cpp-close:active {
+  background: rgba(0, 0, 0, 0.06);
+}

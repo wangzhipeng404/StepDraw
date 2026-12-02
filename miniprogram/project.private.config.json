@@ -5,7 +5,26 @@
   "libVersion": "3.18.0",
   "appid": "wx3bb7906ce4662a9c",
   "projectname": "StepDraw",
-  "condition": {},
+  "condition": {
+    "miniprogram": {
+      "list": [
+        {
+          "name": "pages/detail/detail",
+          "pathName": "pages/detail/detail",
+          "query": "id=featured%2F1197322",
+          "scene": null,
+          "launchMode": "default"
+        },
+        {
+          "name": "pages/detail/detail",
+          "pathName": "pages/detail/detail",
+          "query": "id=featured/1197322",
+          "launchMode": "default",
+          "scene": null
+        }
+      ]
+    }
+  },
   "setting": {
     "urlCheck": false,
     "coverView": true,
