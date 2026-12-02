@@ -64,7 +64,8 @@ function touchY(t) { return touchPos(t).y; }
 
 // 一笔一笔 StepDraw - 小程序详情页
 const config = require('../../config');
-const { floodFill, isPointInMask, tintMask } = require('../../utils/fill');
+const { floodFill, isPointInMask, tintMask, lassoFill } = require('../../utils/fill');
+const { processLineArt } = require('../../utils/imageProcessor');
 
 Page({
   data: {
@@ -90,22 +91,34 @@ Page({
       { key: 'marker', name: '马克笔', icon: '/images/markpen.png', iconActive: '/images/mark_pen_active.png' },
       { key: 'brush', name: '毛笔', icon: '/images/ink_brush.png', iconActive: '/images/ink_brush_active.png' },
       { key: 'fill', name: '填充', icon: '/images/bucket.png', iconActive: '/images/bucket_active.png' },
+      { key: 'lassofill', name: '套索填充', icon: '/images/scope.png', iconActive: '/images/scope_active.png' },
       { key: 'eraser', name: '橡皮擦', icon: '/images/erayz.png', iconActive: '/images/erayz_active.png' },
       { key: 'colorpick', name: '取色器', icon: '/images/color-picker.png', iconActive: '/images/color-picker_active.png' }
     ],
-    // 绘制模式：先选中画笔进入，再点同一支画笔退出；非绘制模式下画布支持缩放/移动
-    drawingMode: false,
+    // 绘制模式：进入页面即处于绘制模式（点右上角切换按钮可退到缩放/移动）
+    drawingMode: true,
     colorOptions: ['#E53935', '#1E88E5', '#43A047', '#FB8C00', '#8E24AA', '#000000', '#FFFFFF'],
     // 自定义颜色弹层
     showColorPicker: false,
     isCustomColor: false, // 当前颜色是否为自定义（不在预设色板中）
     // 自定义画笔粗细（滑动条）
     isCustomWidth: false, // 当前粗细是否为自定义（不在预设档位中）
-    presetWidths: [2, 4, 6, 8, 12],
+    // 预设档位精简（精确值用 popover 里的滑动条调），减少默认选项
+    presetWidths: [2, 6, 12, 24],
     minWidth: 1,
     maxWidth: 40,
     // 填充失败提示（不封闭等），画布上轻量显示，自动消失
-    fillHint: ''
+    fillHint: '',
+    // ==== 顶部工具（明牌类别行 + popover 直达）====
+    // 类别行（播放栏上方）：轮廓 / 笔 / 颜色 / 粗细 / 更多
+    //   轮廓 => 直接开关；笔/颜色/粗细/更多 => 弹出对应 popover（颜色=预设色板+自定义入口，粗细=预设档+滑动条）
+    menuAnchorRect: null, // 触发按钮的 { left, top, width, height }，点按钮时实测，popover 据此定位
+    menuOpen: false,
+    menuRing: '', // 当前 popover：'' | 'color' | 'brush' | 'width' | 'more'
+    menuRingItems: [],
+    menuSlider: null, // 仅"粗细"环传入滑动条 { min, max, step, value, unit }
+    categories: [], // 类别行图标（实时反映当前轮廓/画笔/颜色/粗细）
+    converting: false // 图片转线稿：转换中（loading），期间入口按钮不可再点
   },
 
   // ========== 三层画布 ==========
@@ -138,108 +151,121 @@ Page({
     const drawingId = options.id ? decodeURIComponent(options.id) : '';
     this.drawingId = drawingId; // 保存 drawingId 用于分享
     this.loadDrawing(drawingId);
+    // 画布尺寸不在这里计算：onReady 按容器实际可用区域测量（自适应旋转/分屏）
+  },
 
-    // 获取屏幕尺寸，计算 Canvas 大小（正方形）
-    const systemInfo = tt.getSystemInfoSync();
-    const rpxToPx = systemInfo.windowWidth / 750;
+  // 屏幕尺寸变化（旋转、分屏）：重新测量容器并重建画布与缓存
+  onResize() {
+    if (!this.canvasesReady) return; // 首次初始化完成前交给 onReady 处理
+    if (this._resizeTimer) clearTimeout(this._resizeTimer);
+    this._resizeTimer = setTimeout(() => this._relayoutCanvas(), 150);
+  },
 
-    // 容器 margin: 20rpx + padding: 20rpx，每边 40rpx，两边 80rpx
-    const containerMargin = 80 * rpxToPx;
-    const canvasSize = systemInfo.windowWidth - containerMargin;
+  // 测量画布容器 -> 正方形边长 = min(w,h) - 内边距；重初始化三层画布并作废离屏缓存。
+  // onReady 与 onResize 共用这条路径。
+  // 注意：画布 backing store 直接设成我们算出的 size（不读回节点 size）——
+  //       读回依赖 60ms 内的重排完成，时序脆弱；自己设值则确定。
+  _relayoutCanvas() {
+    const q = tt.createSelectorQuery().in(this);
+    q.select('#canvasWrapper').boundingClientRect().exec((res) => {
+      const wrap = res && res[0];
+      if (!wrap) return;
+      const PAD = 10; // css px（卡片内边距）
+      const size = Math.max(80, Math.floor(Math.min(wrap.width, wrap.height)) - PAD * 2);
+      // 尺寸没变就不用重建（旋转后可能回到原尺寸）。
+      if (size === this._lastCanvasSize && this.canvasesReady) {
+        return;
+      }
+      this.setData({
+        canvasSize: size
+      });
 
-    this.setData({
-      canvasSize
+      // 等 stack 按新尺寸布局完成后再取节点
+      setTimeout(() => {
+        const query = tt.createSelectorQuery().in(this);
+        query.select('#outlineCanvas').fields({ node: true });
+        query.select('#historyCanvas').fields({ node: true });
+        query.select('#brushCanvas').fields({ node: true });
+        query.exec((r2) => {
+          try {
+          if (!r2 || !r2[0] || !r2[0].node) return;
+
+          // 三层画布 backing store 统一设为 size（CSS 像素，无需乘 devicePixelRatio）
+          const setup = (node) => {
+            node.width = size;
+            node.height = size;
+            return node.getContext('2d');
+          };
+
+          this.outlineCanvas = r2[0].node;
+          this.outlineCtx = setup(this.outlineCanvas);
+          if (r2[1] && r2[1].node) {
+            this.historyCanvas = r2[1].node;
+            this.historyCtx = setup(this.historyCanvas);
+          }
+          if (r2[2] && r2[2].node) {
+            this.brushCanvas = r2[2].node;
+            this.brushCtx = setup(this.brushCanvas);
+          }
+          this.canvasWidth = size;
+          this.canvasHeight = size;
+          this._lastCanvasSize = size;
+          // 兼容旧导出逻辑
+          this.canvasContext = this.outlineCtx;
+          this.canvas = this.outlineCanvas;
+
+          // 尺寸变化后旧离屏缓存不可用，全部作废、按需重建
+          this.outlineCache = null;
+          this.fillCache = null;
+          this.doneCache = null;
+          this.strokeCache = null;
+          this._doneStep = -1;
+          this._outlineKey = undefined;
+          this._actionCount = -1;
+          this._fillTintCache = {};
+          // 视图变换复位
+          this.viewScale = 1;
+          this.viewTx = 0;
+          this.viewTy = 0;
+
+          const rq = tt.createSelectorQuery().in(this);
+          rq.select('#outlineCanvas').boundingClientRect().exec((rr) => {
+            if (rr && rr[0]) {
+              this.canvasRect = { left: rr[0].left, top: rr[0].top };
+            }
+            this.canvasesReady = true;
+            if (this.data.drawing) {
+              this.drawOutlineLayer();
+              this.drawHistoryLayer();
+              this.drawBrushLayer();
+            }
+          });
+          } catch (e) {
+            // 初始化任何一步抛异常都不能静默中断：否则 canvasRect/视图状态缺失，
+            // 表现为"画不出"。这里打出来便于真机定位
+            console.error('[canvas] 画布初始化异常:', e);
+          }
+        });
+      }, 60);
     });
   },
 
   onReady() {
-    // 初始化三层 Canvas 2D 接口（底层 JSON 图案 / 中层用户历史 / 顶层当前画笔）
-    const query = tt.createSelectorQuery().in(this);
-    query.select('#outlineCanvas').fields({ node: true, size: true, rect: true });
-    query.select('#historyCanvas').fields({ node: true });
-    query.select('#brushCanvas').fields({ node: true, size: true });
-    query.exec((res) => {
-      try {
-      if (!res[0] || !res[0].node) {
-        console.warn('[canvas] onReady 未取到画布节点', res && res.map(r => !!(r && r.node)));
-        return;
-      }
+    // 类别行初始图标
+    this.setData({ categories: this._buildCategories() });
+    // 手势状态初始值（实例上保存，避免每帧 setData）
+    this._panLastX = 0;
+    this._panLastY = 0;
+    this._pinchLastDist = 0;
+    // 绘制模式双指缩放/平移：手势起始状态（距离/中点/视图），见 onTouchStart 的 pinchpan 分支
+    this._pinchStartDist = 0;
+    this._pinchStartMidX = 0;
+    this._pinchStartMidY = 0;
+    this._pinchStartView = null;
 
-      // 测量放在初始化最前面：后续任何一步抛异常（如某层 node 为 null），
-      // canvasRect 都已就位，触摸不会被 !canvasRect 拦截（见 ensureCanvasRect 兜底）
-      const rect = res[0].rect;
-      if (rect) this.canvasRect = { left: rect.left, top: rect.top };
-
-      const initLayer = (canvas, sizeRes) => {
-        if (!canvas) return null; // node 为 null（wxml/基础库差异）时保护，不再整段崩溃
-        // 取整：canvas 位图尺寸只接受整数，CSS 浮点（如 351.078125）赋给 width 会被截断。
-        // 若 this.canvasWidth 存浮点而画布实际是整数，getTransform 的 scale/offset 会与
-        // 真实画布错位、离屏缓存与可见画布尺寸对不上 —— 统一用 floor 对齐（与 show 页同款）。
-        const width = Math.floor(sizeRes ? sizeRes.width : res[0].width);
-        const height = Math.floor(sizeRes ? sizeRes.height : res[0].height);
-        // 小程序 Canvas 2D 直接使用 CSS 像素，不需要乘以 devicePixelRatio
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        return { canvas, ctx };
-      };
-
-      const outline = initLayer(res[0].node, res[0]);
-      const history = res[1] ? initLayer(res[1].node, res[0]) : null;
-      const brush = res[2] ? initLayer(res[2].node, res[0]) : null;
-
-      if (!outline || !outline.ctx) {
-        console.warn('[canvas] 底层画布不可用，页面将无法渲染/绘制');
-        return;
-      }
-
-      this.outlineCanvas = outline.canvas;
-      this.outlineCtx = outline.ctx;
-      if (history) {
-        this.historyCanvas = history.canvas;
-        this.historyCtx = history.ctx;
-      }
-      if (brush) {
-        this.brushCanvas = brush.canvas;
-        this.brushCtx = brush.ctx;
-      }
-      // 取整，与上面的位图尺寸一致（getTransform / 缓存尺寸校验都依赖它）
-      this.canvasWidth = Math.floor(res[0].width);
-      this.canvasHeight = Math.floor(res[0].height);
-      // 兼容旧导出逻辑
-      this.canvasContext = this.outlineCtx;
-      this.canvas = this.outlineCanvas;
-
-      // 首测兜底：本次 exec 没拿到 rect（回调结构/时序差异）时 100ms 后再测一次
-      if (!this.canvasRect) {
-        setTimeout(() => this.ensureCanvasRect('onReady 兜底'), 100);
-      }
-
-      this.canvasesReady = true;
-      this._actionCount = -1;
-      // 视图变换初始状态（画布原图大小、无平移），实例上保存避免每帧 setData
-      this.viewScale = 1;
-      this.viewTx = 0;
-      this.viewTy = 0;
-      this._panLastX = 0;
-      this._panLastY = 0;
-      this._pinchLastDist = 0;
-      // 绘制模式双指缩放/平移：手势起始状态（距离/中点/视图），见 onTouchStart 的 pinchpan 分支
-      this._pinchStartDist = 0;
-      this._pinchStartMidX = 0;
-      this._pinchStartMidY = 0;
-      this._pinchStartView = null;
-
-      // 加载完成后绘制
-      if (this.data.drawing) {
-        this.drawOutlineLayer();
-      }
-      } catch (e) {
-        // 初始化任何一步抛异常都不能静默中断：否则 canvasRect/视图状态缺失，
-        // 表现为"画不出"。这里打出来便于真机定位（第 2 类问题的根源）
-        console.error('[canvas] onReady 初始化异常:', e);
-      }
-    });
+    // 画布自适应初始化：按容器实际大小测量并初始化三层 Canvas
+    // （loading 的图案数据可能后于画布就绪到达，_relayoutCanvas 内会按需补画）
+    this._relayoutCanvas();
   },
 
   // 画布位置兜底测量：canvasRect 缺失时按需补测（懒加载），
@@ -316,6 +342,160 @@ Page({
         icon: 'none'
       });
     }
+  },
+
+  // 图转线稿：选一张图 -> 限 600x600 采样 -> 提取线稿分步 -> 设为当前图案（内存态，替换当前画面）。
+  // 边缘提取/骨架化是同步重计算（限 600 后通常 0.5~2s），先显示 loading 再算，避免"点了没反应直接卡住"。
+  // 与原图案不同：这是本地转换结果，不进服务端，也不改动 this.drawingId（分享仍指向原图案）。
+  onImageToLineart() {
+    if (this.data.converting) return;
+    // 抖音 SDK 选图 API 版本差异：老版 tt.chooseImage、新版 tt.chooseMedia（同微信形态）。
+    // 两者都不存在时直接 toast——否则调用 undefined 抛 TypeError 被 tap 吞掉，表现为"点了没反应"。
+    const opts = {
+      count: 1,
+      sizeType: ['compressed'],
+      sourceType: ['album', 'camera'],
+      success: (res) => {
+        // 两种 API 的返回结构分别兜底读取
+        const f = (res.tempFiles && res.tempFiles[0]) || {};
+        const src = f.tempFilePath || f.path || (res.tempFilePaths && res.tempFilePaths[0]);
+        if (!src) return;
+        this._runImageToLineart(src);
+      },
+      fail: () => { /* 用户取消，忽略 */ }
+    };
+    try {
+      if (typeof tt.chooseMedia === 'function') {
+        tt.chooseMedia(Object.assign({ mediaType: ['image'] }, opts));
+      } else if (typeof tt.chooseImage === 'function') {
+        tt.chooseImage(opts);
+      } else {
+        tt.showToast({ title: '当前版本不支持选择图片', icon: 'none' });
+      }
+    } catch (e) {
+      console.error('调起图片选择失败:', e);
+      tt.showToast({ title: '调起图片选择失败', icon: 'none' });
+    }
+  },
+
+  // 解码选中的图 -> processLineArt 提取线稿 -> 设为当前图案。loading 全程可见。
+  // 不依赖 tt.getImageInfo（部分基础库缺失，调用抛错会被吞成"选了图没反应"）：
+  // 直接用离屏画布 createImage 解码，onload 后从 img.width/height 取原始尺寸。
+  _runImageToLineart(src) {
+    this.setData({ converting: true });
+    tt.showLoading({ title: '图片转换中...', mask: true });
+    const fail = (msg) => {
+      tt.hideLoading();
+      this.setData({ converting: false });
+      tt.showToast({ title: msg, icon: 'none' });
+    };
+    try {
+      // 抖音离屏画布：创建后显式锁定位图尺寸（options 宽高不保证生效，见 createLayer 注释）。
+      // 先用占位尺寸建画布拿 ctx/createImage，解码成功后再按实际缩放尺寸重建位图。
+      const canvas = tt.createOffscreenCanvas({ type: '2d', width: 600, height: 600 });
+      canvas.width = 600;
+      canvas.height = 600;
+      const ctx = canvas.getContext('2d');
+      const img = canvas.createImage();
+      img.onerror = () => {
+        console.error('图片解码失败:', src);
+        fail('图片读取失败，请换一张图试试');
+      };
+      img.onload = () => {
+        try {
+          // 1) 按最长边 <= 600 缩放到离屏画布（不放大原图）
+          const MAX = 600;
+          const w0 = img.width || 600, h0 = img.height || 600;
+          const scale = Math.min(MAX / w0, MAX / h0, 1);
+          const w = Math.max(1, Math.floor(w0 * scale));
+          const h = Math.max(1, Math.floor(h0 * scale));
+          canvas.width = w;
+          canvas.height = h;
+          ctx.clearRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          const imageData = ctx.getImageData(0, 0, w, h);
+          // 2) 提取线稿分步（同步、耗时）——下一宏任务执行，先让 loading 渲染上屏
+          setTimeout(() => {
+            try {
+              const { viewBox, steps } = processLineArt(imageData.data, w, h);
+              tt.hideLoading();
+              const hasStrokes = steps.some(s => s.strokes.length > 0);
+              if (!hasStrokes) {
+                this.setData({ converting: false });
+                tt.showModal({
+                  title: '图片转换',
+                  content: '没能从图片里提取到有效线条，试试对比更强的线稿/黑白图',
+                  showCancel: false
+                });
+                return;
+              }
+              const drawing = {
+                id: 'image-' + Date.now(),
+                name: (src || '图片转换').replace(/\.[^.]+$/, '').split('/').pop() || '图片转换',
+                tags: [],
+                difficulty: 1,
+                viewBox,
+                steps
+              };
+              this.applyConvertedDrawing(drawing);
+              this.setData({ converting: false });
+              tt.showToast({ title: '已转为线稿', icon: 'success' });
+            } catch (err) {
+              console.error('图片转换失败:', err);
+              fail('图片转换失败，请换一张图试试');
+            }
+          }, 0);
+        } catch (err) {
+          console.error('图片转换失败:', err);
+          fail('图片转换失败，请换一张图试试');
+        }
+      };
+      img.src = src;
+    } catch (e) {
+      console.error('图片转换初始化失败:', e);
+      fail('图片读取失败，请换一张图试试');
+    }
+  },
+
+  // 把转换得到的 Drawing 设为当前图案（内存态）：换 drawing、停播放、清空用户内容与缓存、
+  // 复位视图/步骤/进度。强制作废所有离屏缓存（缓存键不含 drawing 身份，须手动失效）。
+  applyConvertedDrawing(drawing) {
+    // 停止播放（若有）
+    if (this.playTimer) { clearInterval(this.playTimer); this.playTimer = null; }
+    // 清空用户绘制与撤销栈
+    this.userActions = [];
+    this._undoStack = [];
+    this.currentStroke = null;
+    this._lassoPoints = [];
+    // 强制作废离屏缓存：outlineCache 只在 showOutline 变化时失效，换图后须重建
+    this.outlineCache = null;
+    this._outlineKey = null;
+    this.doneCache = null;
+    this._doneStep = -1;
+    this.fillCache = null;
+    this.strokeCache = null;
+    this._actionCount = -1;
+    // 复位视图/播放状态
+    this.viewScale = 1;
+    this.viewTx = 0;
+    this.viewTy = 0;
+    this._currentTouchMode = null;
+    this.setData({
+      drawing,
+      totalSteps: drawing.steps.length,
+      currentStep: 0,
+      progress: 0,
+      playing: false,
+      globalProgress: 0
+    }, () => {
+      if (this.canvasesReady) {
+        this.drawOutlineLayer();
+        this.drawHistoryLayer();
+        this.drawBrushLayer();
+      }
+    });
+    tt.setNavigationBarTitle({ title: drawing.name || '图片转换' });
+    this.invalidateShareCover();
   },
 
   // 获取画布变换矩阵（viewBox -> 画布 CSS 像素）
@@ -492,7 +672,257 @@ Page({
   // 快捷切换模式：绘制模式 <-> 缩放/移动模式。
   // 进入绘制模式时沿用当前选中的画笔。
   onToggleDrawMode() {
+    // 退出绘制模式时丢弃进行中的套索圈选
+    if (this.data.drawingMode) this._discardLasso();
     this.setData({ drawingMode: !this.data.drawingMode });
+    this._refreshCategories();
+  },
+
+  // ========== 圆弧菜单（明牌类别行 + 直达环）==========
+  // 类别行：笔 / 颜色 / 粗细 / 更多（图标实时反映当前状态）
+  //   笔/粗细/更多 => 弹出对应圆弧环；颜色 => 直接弹颜色选择器（内含预设色板，不进环）
+  // 分享走原生 button open-type="share"（组件内对 tag==='share' 的项渲染 <button>）。
+
+  // 类别行数据：图标/色块/圆点实时反映当前画笔、颜色、粗细
+  _buildCategories() {
+    const { strokeType, strokeColor, strokeWidth, isCustomColor, isCustomWidth, showOutline } = this.data;
+    const brush = this.data.strokeTypes.find(t => t.key === strokeType) || this.data.strokeTypes[0];
+    // 笔：用当前选中画笔的图标；绘制模式时高亮
+    const brushIcon = this.data.drawingMode ? brush.iconActive : brush.icon;
+    // 粗细：圆点大小映射线宽（1px -> 20rpx, 40px -> 56rpx），自定义时加紫环
+    const widthDot = Math.max(20, Math.min(56, Math.round(strokeWidth * 1.1 + 14)));
+    return [
+      // 轮廓：放第一位，直接开关（不走 popover），高亮 = 当前显示轮廓
+      { key: 'outline', name: '轮廓', icon: '/images/cat-solid.png', iconActive: '/images/cat-solid-active.png', active: showOutline },
+      { key: 'brush', name: brush.name, icon: brushIcon, active: this.data.drawingMode },
+      {
+        key: 'color', name: '颜色',
+        color: strokeColor,
+        active: isCustomColor
+      },
+      {
+        key: 'width', name: '粗细',
+        widthDot,
+        active: isCustomWidth
+      },
+      // 图转线稿：一级入口（在"更多"左边），点它弹图选择 -> 提取线稿设为当前图案
+      { key: 'convert', name: '图转线稿', icon: '/images/icon-image-convert.png', active: this.data.converting },
+      { key: 'more', name: '更多', text: '⋯' }
+    ];
+  },
+
+  // 按当前打开的环，构建环上项列表（笔 / 粗细 / 更多；颜色走独立 color-popover）
+  _buildRingItems(ring) {
+    const { strokeType, strokeWidth, presetWidths, isCustomWidth } = this.data;
+    if (ring === 'brush') {
+      return this.data.strokeTypes.map(t => ({
+        key: t.key,
+        name: t.name,
+        icon: t.icon,
+        iconActive: t.iconActive,
+        active: this.data.drawingMode && strokeType === t.key
+      }));
+    }
+    if (ring === 'width') {
+      // 粗细档：圆点大小映射线宽（不放 color —— popover 里 color 会渲染成固定 32px 色块，压掉尺寸）
+      const dots = presetWidths.map(w => ({
+        key: 'width-' + w,
+        sizeRpx: Math.max(20, Math.min(56, Math.round(w * 1.1 + 14))),
+        name: w + 'px',
+        active: !isCustomWidth && w === strokeWidth
+      }));
+      // 当前粗细不在预设档位时，把中间一项换成当前值
+      if (isCustomWidth) {
+        const idx = Math.min(dots.length - 1, 2);
+        dots.splice(idx, 1, {
+          key: 'width-' + strokeWidth,
+          sizeRpx: Math.max(20, Math.min(56, Math.round(strokeWidth * 1.1 + 14))),
+          name: strokeWidth + 'px',
+          active: true
+        });
+      }
+      return dots;
+    }
+    if (ring === 'more') {
+      return [
+        { key: 'undo', name: '撤销', icon: '/images/undo.png' },
+        { key: 'clear', name: '清除', icon: '/images/clear.png' },
+        { key: 'save', name: '保存', icon: '/images/save.png' },
+        { key: 'show', name: '放映', icon: '/images/showroom.png' },
+        { key: 'share', name: '分享', icon: '/images/share.png', tag: 'share' }
+      ];
+    }
+    return [];
+  },
+
+  // 类别行点击：轮廓 => 直接开关；颜色 => 弹颜色 popover；笔/粗细/更多 => 弹 popover 环
+  onCategoryTap(e) {
+    const key = e.currentTarget.dataset.key;
+
+    // 轮廓：直接开关（不走 popover），即时反馈
+    if (key === 'outline') {
+      this.onToggleOutline();
+      this._refreshCategories();
+      return;
+    }
+
+    // 图转线稿：弹图选择 -> 提取线稿设为当前图案（转换中不重复触发）
+    if (key === 'convert') {
+      if (this.data.converting) return;
+      this.onImageToLineart();
+      return;
+    }
+
+    // 颜色：直接弹自定义颜色 popover（锚到"颜色"按钮上方，收起即生效，无确认按钮、不回退）
+    if (key === 'color') {
+      if (this.data.showColorPicker) {
+        this.onCancelColorPicker();
+        return;
+      }
+      const q = tt.createSelectorQuery().in(this);
+      q.select('#cat-color').boundingClientRect().exec((res) => {
+        const r = res && res[0];
+        if (r) {
+          this.setData({
+            menuAnchorRect: {
+              left: r.left,
+              top: r.top,
+              width: r.width,
+              height: r.height
+            },
+            showColorPicker: true,
+            menuOpen: false // 与网格 popover 互斥：开颜色时收起笔/粗细/更多环
+          });
+        }
+      });
+      return;
+    }
+
+    // 笔 / 粗细 / 更多：弹 popover 环
+    const { menuRing, menuOpen } = this.data;
+    if (menuOpen && menuRing === key) {
+      this._closeMenu();
+      return;
+    }
+
+    const q = tt.createSelectorQuery().in(this);
+    q.select('#cat-' + key).boundingClientRect().exec((res) => {
+      const r = res && res[0];
+      if (r) {
+        this.setData({
+          menuAnchorRect: {
+            left: r.left,
+            top: r.top,
+            width: r.width,
+            height: r.height
+          },
+          menuRing: key,
+          menuOpen: true,
+          showColorPicker: false, // 与颜色 popover 互斥：开环时收起颜色
+          menuRingItems: this._buildRingItems(key),
+          // 仅"粗细"环附带滑动条（精确调粗细）
+          menuSlider: key === 'width'
+            ? {
+                min: this.data.minWidth,
+                max: this.data.maxWidth,
+                step: 1,
+                value: this.data.strokeWidth,
+                unit: 'px'
+              }
+            : null
+        });
+      }
+    });
+  },
+
+  // 收起环：关环（项飞回锚点并淡出），动画结束后清空 ring。
+  // 不能同时清 ring —— 正在退场的环项会被替换，退场动画直接消失。
+  _closeMenu() {
+    this.setData({ menuOpen: false });
+    if (this._menuCloseTimer) clearTimeout(this._menuCloseTimer);
+    this._menuCloseTimer = setTimeout(() => {
+      if (!this.data.menuOpen) this.setData({ menuRing: '', menuRingItems: [], menuSlider: null });
+    }, 720);
+  },
+
+  onMenuClose() {
+    this._closeMenu();
+  },
+
+  // 环上选项点击（笔 / 粗细 / 更多）
+  onMenuSelect(e) {
+    const key = e.detail.key;
+    const ring = this.data.menuRing;
+
+    if (ring === 'brush') {
+      // 选中画笔 = 进入绘制模式（同原页语义，点同一支退出）
+      const same = this.data.drawingMode && this.data.strokeType === key;
+      // 圈选中的套索在换工具时丢弃（半截圈选无意义）
+      this._discardLasso();
+      this.setData({ drawingMode: !same, strokeType: key });
+      this._refreshCategories();
+      this._closeMenu();
+      return;
+    }
+
+    if (ring === 'width') {
+      const w = Number(key.slice('width-'.length));
+      this.setData({
+        strokeWidth: w,
+        isCustomWidth: !this.data.presetWidths.includes(w),
+        // 点预设档 => 滑动条同步到该值，保持 popover 打开便于微调
+        menuSlider: {
+          min: this.data.minWidth,
+          max: this.data.maxWidth,
+          step: 1,
+          value: w,
+          unit: 'px'
+        }
+      });
+      this._refreshCategories();
+      this.setData({ menuRingItems: this._buildRingItems('width') });
+      return;
+    }
+
+    if (ring === 'more') {
+      // 撤销/清除/保存不收起（可连续用）；放映/分享收起
+      if (key === 'undo') {
+        this.onUndo();
+      } else if (key === 'clear') {
+        this.onClearUserDrawings();
+      } else if (key === 'save') {
+        this.onExportDrawing();
+      } else if (key === 'show') {
+        this.onShowAction();
+        this._closeMenu();
+      } else if (key === 'share') {
+        this.onShareButtonTap();
+        this._closeMenu();
+      }
+      return;
+    }
+  },
+
+  // 粗细 popover 里的滑动条：拖动实时改粗细（不收起 popover，松手后仍可点预设档）
+  onMenuSlider(e) {
+    const w = Number(e.detail.value);
+    this.setData({
+      strokeWidth: w,
+      isCustomWidth: !this.data.presetWidths.includes(w),
+      menuSlider: {
+        min: this.data.minWidth,
+        max: this.data.maxWidth,
+        step: 1,
+        value: w,
+        unit: 'px'
+      }
+    });
+    this._refreshCategories();
+  },
+
+  // 画笔/颜色/粗细/模式变化后，刷新类别行图标（实时反馈）
+  _refreshCategories() {
+    this.setData({ categories: this._buildCategories() });
   },
 
   // 底层：绘制 JSON 图案数据（轮廓底图 + 已完成步骤 + 当前动画笔画）
@@ -928,6 +1358,47 @@ Page({
     this.invalidateShareCover();
   },
 
+  // 套索填充收尾：套索点列（图像坐标）与可见线条取交集，封闭在区域内的块填入当前色
+  // （区域外/不封闭部分不填，与油漆桶共用 buildUnderlay 的"墙"）。
+  // 掩码与颜色解耦（同 pushFill），撤销/再涂改色走既有填充路径。
+  commitLasso() {
+    const pts = this._lassoPoints;
+    this._lassoPoints = [];
+    if (!pts || pts.length < 3) return;
+
+    const under = this.buildUnderlay();
+    if (!under) return;
+    const res = lassoFill(under, pts, () => this.createLayer());
+    if (!res.ok) {
+      if (res.reason === 'empty') this.setFillHint('套索区域太小');
+      else if (res.reason === 'nothing') this.setFillHint('圈住的区域没有被线条封闭（线条有缺口）');
+      return;
+    }
+
+    // 落点取套索内首个掩码像素（回放/拾取参考点），否则取套索首点。
+    // 小程序无 dpr：掩码画布尺寸 = 图像尺寸，掩码像素坐标即图像坐标，无需换算。
+    const maskCtx = res.canvas.getContext('2d');
+    let seed = pts[0];
+    if (maskCtx) {
+      const mw = res.canvas.width, mh = res.canvas.height;
+      const md = maskCtx.getImageData(0, 0, mw, mh).data;
+      for (let i = 0; i < mw * mh; i++) {
+        if (md[i * 4 + 3] >= 128) { seed = [i % mw, Math.floor(i / mw)]; break; }
+      }
+    }
+    this.pushFill(seed, this.data.strokeColor, res.canvas, this.getStrokeCount());
+  },
+
+  // 丢弃进行中的套索圈选（换工具/退出绘制模式时）：清点列 + 复位手势 + 清顶层预览
+  _discardLasso() {
+    if (this._lassoPoints && this._lassoPoints.length) {
+      this._lassoPoints = [];
+      if (this._currentTouchMode === 'lasso') this._currentTouchMode = null;
+      this._drawFingerId = null;
+      this.drawBrushLayer();
+    }
+  },
+
   // 填充失败提示：画布上轻量显示，2.6s 后自动消失
   setFillHint(msg) {
     this.setData({ fillHint: msg });
@@ -977,7 +1448,7 @@ Page({
     });
   },
 
-  // 顶层：当前正在绘制的笔画（每帧重画，但只有一笔，开销很小）
+  // 顶层：当前正在绘制的笔画 + 套索圈选预览（每帧重画，开销很小）
   drawBrushLayer() {
     if (!this.brushCtx) return;
     const stroke = this.currentStroke;
@@ -985,7 +1456,29 @@ Page({
       if (stroke && stroke.points.length >= 1) {
         this.drawUserStroke(this.brushCtx, stroke);
       }
+      this._drawLassoPreview(this.brushCtx);
     });
+  },
+
+  // 套索圈选中的实时预览：顶层画虚线多边形 + 淡填充（图像坐标，跟随视图缩放/平移）。
+  // 线宽/虚线段长按当前视图缩放反缩（除以 viewScale），保持屏幕像素恒定、不随放大变粗。
+  _drawLassoPreview(ctx) {
+    const pts = this._lassoPoints;
+    if (this._currentTouchMode !== 'lasso' || !pts || pts.length < 2) return;
+    const s = this.viewScale || 1;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(229, 57, 53, 0.12)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(229, 57, 53, 0.9)';
+    ctx.lineWidth = 1.5 / s;
+    ctx.setLineDash([6 / s, 4 / s]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
   },
 
   drawStroke(ctx, stroke, progress, color, isCurrent, userScale) {
@@ -1407,6 +1900,12 @@ Page({
             this.drawBrushLayer();
           }
         }
+        // 套索中落下第二指：放弃圈选，交给缩放/平移
+        if (this._currentTouchMode === 'lasso') {
+          this._lassoPoints = [];
+          this._drawFingerId = null;
+          this.drawBrushLayer();
+        }
         const midX = (touchX(touches[0]) + touchX(touches[1])) / 2;
         const midY = (touchY(touches[0]) + touchY(touches[1])) / 2;
         this._pinchMidX = midX;
@@ -1431,6 +1930,15 @@ Page({
       // 填充工具：单指单击落点即填充当前颜色，不拖拽（第二指落下忽略）
       if (this.data.strokeType === 'fill') {
         this.applyFill(t);
+        return;
+      }
+      // 套索填充：按下开始圈选，拖动连续记录点列，抬起与线条取交集填充
+      if (this.data.strokeType === 'lassofill') {
+        const [x, y] = this.toImagePointFromTouch(t);
+        this._lassoPoints = [[x, y]];
+        this._drawFingerId = t.identifier;
+        this._currentTouchMode = 'lasso';
+        this.drawBrushLayer(); // 首个圈选点立即预览
         return;
       }
       // 橡皮擦：按下即擦一次，之后拖动持续擦（见 move 分支）
@@ -1549,6 +2057,29 @@ Page({
       return;
     }
 
+    if (mode === 'lasso' && touches.length >= 1) {
+      // 套索圈选：找当前圈选手指，追加坐标点（图像坐标），只重画顶层预览。
+      // 第二指落下的情况已在 onTouchStart 处理（清预览并转 pinchpan），这里只兜底。
+      const t = touches.find(tt => tt.identifier === this._drawFingerId);
+      if (!t) {
+        if (touches.length >= 2) { this._lassoPoints = []; this.drawBrushLayer(); }
+        return;
+      }
+      const [x, y] = this.toImagePointFromTouch(t);
+      const pts = this._lassoPoints;
+      const last = pts[pts.length - 1];
+      if (last) {
+        const jump = Math.hypot(x - last[0], y - last[1]);
+        // 防呆：相邻点距离超过画布对角线一半 = 坏坐标事件，丢弃，
+        // 否则单个野点会把套索多边形撑成跨画布的大块
+        const diag = Math.hypot(this.canvasWidth, this.canvasHeight) / 2;
+        if (jump > diag) return;
+      }
+      pts.push([x, y]);
+      this.drawBrushLayer();
+      return;
+    }
+
     if (mode === 'pinch' && touches.length >= 2) {
       // 捏合缩放：以画布中心为缩放中心，两指间距变化 -> 缩放倍率变化
       const dist = this.getTouchDistance(touches);
@@ -1619,6 +2150,23 @@ Page({
       }
     }
 
+    if (mode === 'lasso') {
+      // 仅当圈选手指本身抬起时才收尾（套索模式同一时刻只有一指）
+      const stillLasso = e.touches.some(t => t.identifier === this._drawFingerId);
+      if (!stillLasso) {
+        if (this._lassoPoints && this._lassoPoints.length >= 3) {
+          this._drawFingerId = null;
+          this.commitLasso(); // 圈内与线条取交集，封闭块填充
+        } else {
+          // 圈得太小（拖成了一次点击）：不产生填充，直接丢弃
+          this._lassoPoints = [];
+          this._drawFingerId = null;
+        }
+        this.drawBrushLayer(); // 清掉顶层的套索预览
+      }
+      return;
+    }
+
     if (mode === 'pinch') {
       // 双指中仍有一指：转为单指平移（从剩余指开始）
       if (remaining === 1) {
@@ -1664,40 +2212,22 @@ Page({
     this.setData({ strokeColor, isCustomColor });
   },
 
-  // 打开自定义颜色弹层
-  onCustomColorTap() {
-    // 记录打开前的颜色，取消时可回退
-    this._prevColor = this.data.strokeColor;
-    const prevColor = this.data.strokeColor;
-    const isCustomColor = !this.data.colorOptions.includes(prevColor);
-    this.setData({ showColorPicker: true, isCustomColor });
+  // 打开自定义颜色 popover（点"颜色"入口时由 onCategoryTap 触发）
+  // 注：颜色选择器以 popover 形式直接弹出，收起即当前色，无确认按钮、不回退。
 
-    // 等弹层滑入动画结束后，重新测量 SV/色相条位置（组件初始在屏外，测量会偏差）
-    setTimeout(() => {
-      const cp = this.selectComponent('#colorPicker');
-      if (cp && cp.measure) cp.measure();
-    }, 320);
-  },
-
-  // 取消：回退到打开前的颜色
+  // 关闭颜色 popover：收起即生效，当前选中什么颜色就是什么颜色（不回退）
   onCancelColorPicker() {
-    const prevColor = this._prevColor || this.data.strokeColor;
-    const isCustomColor = !this.data.colorOptions.includes(prevColor);
-    this.setData({
-      showColorPicker: false,
-      // strokeColor: prevColor,
-      isCustomColor
-    });
+    this.setData({ showColorPicker: false });
   },
 
-  // 颜色实时变化（组件内拖动/输入时触发，实时预览到画笔）
+  // 颜色实时变化（组件内拖动/输入/点预设时触发，实时预览到画笔；收起时即为该色）
   onColorPickerChange(e) {
     const hex = e.detail.hex;
-    this.setData({ 
+    this.setData({
       strokeColor: hex,
-      isCustomColor: true,
-      // showColorPicker: false
+      isCustomColor: !this.data.colorOptions.includes(hex)
     });
+    this._refreshCategories();
   },
 
   // 确定选择自定义颜色
@@ -1710,6 +2240,7 @@ Page({
     const strokeWidth = Number(e.currentTarget.dataset.width);
     const isCustomWidth = !this.data.presetWidths.includes(strokeWidth);
     this.setData({ strokeWidth, isCustomWidth });
+    this._refreshCategories();
   },
 
   // 滑动条调整粗细（拖动中 bindchanging 与结束时 bindchange 都会触发，更新预览）
@@ -1717,6 +2248,7 @@ Page({
     const strokeWidth = Number(e.detail.value);
     const isCustomWidth = !this.data.presetWidths.includes(strokeWidth);
     this.setData({ strokeWidth, isCustomWidth });
+    this._refreshCategories();
   },
 
   // 清除用户绘制
@@ -1732,6 +2264,7 @@ Page({
           }
           this.userActions = [];
           this.currentStroke = null;
+          this._lassoPoints = [];
           this._actionCount = -1;
           this.drawOutlineLayer();
           this.drawHistoryLayer();

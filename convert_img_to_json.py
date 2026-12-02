@@ -34,8 +34,8 @@ except ImportError:
     HAS_SKIMAGE = False
 
 # ==================== 配置 ====================
-INPUT_DIR =  r"C:\Users\epro\Downloads\hiroshima\coloring_in"
-OUTPUT_DIR = r"C:\Users\epro\Downloads\hiroshima\coloring"
+INPUT_DIR =  r"C:\Users\epro\Downloads\hiroshima\zcoloring\pics"
+OUTPUT_DIR = r"C:\Users\epro\Downloads\hiroshima\zcoloring\out3"
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 OVERWRITE = True
 RECURSIVE = True

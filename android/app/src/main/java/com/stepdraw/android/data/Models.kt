@@ -137,9 +137,11 @@ fun Tool.brushKind(): BrushKind = when (this) {
 
 /**
  * 用户的一笔（以内容坐标存储，缩放/平移只是显示层变换，不影响数据）。
+ * points 为不可变列表：收尾入栈时拷贝（见 DrawingViewModel.endStroke），
+ * 禁止共享可变点列——此前因可变共享导致「画下一笔时前面内容被清空」。
  */
 data class UserStroke(
-    val points: MutableList<PointF> = mutableListOf(),
+    val points: List<PointF> = listOf(),
     val width: Float,
     val color: Int,
     val kind: BrushKind,
@@ -155,9 +157,12 @@ data class UserFill(
     val w: Int,
     val h: Int,
     val color: Int,
+    /** 提交时的墙版本（用户笔画条数，与 web UserFill.strokeCount 同构）：
+     *  填充快速路径用它判断"墙没变 → 可复用旧掩码瞬间换色"。 */
+    val wallVersion: Int = 0,
 ) {
-    override fun equals(other: Any?) = other is UserFill && other.w == w && other.h == h && other.color == color && other.mask.contentEquals(mask)
-    override fun hashCode(): Int { var h = mask.contentHashCode(); h = 31 * h + w; h = 31 * h + this.h; h = 31 * h + color; return h }
+    override fun equals(other: Any?) = other is UserFill && other.w == w && other.h == h && other.color == color && other.wallVersion == wallVersion && other.mask.contentEquals(mask)
+    override fun hashCode(): Int { var h = mask.contentHashCode(); h = 31 * h + w; h = 31 * h + this.h; h = 31 * h + color; h = 31 * h + wallVersion; return h }
 }
 
 /** 用户操作（按时间序混排：笔画 + 填充）。撤销/擦除都基于此列表。 */

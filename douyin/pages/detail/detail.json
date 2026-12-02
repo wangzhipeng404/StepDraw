@@ -1,6 +1,8 @@
 {
   "navigationBarTitleText": "图案详情",
   "usingComponents": {
-    "color-picker": "/components/color-picker/index"
+    "color-picker": "/components/color-picker/index",
+    "popover": "/components/popover/index",
+    "color-popover": "/components/color-popover/index"
   }
 }

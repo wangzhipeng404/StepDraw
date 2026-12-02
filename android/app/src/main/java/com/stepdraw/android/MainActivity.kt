@@ -147,12 +147,14 @@ class MainActivity : AppCompatActivity(), ToastHost, PatternListener {
         binding.ivBrushLasso.setOnClickListener { toggleTool(Tool.LASSOFILL) }
         binding.ivBrushEraser.setOnClickListener { toggleTool(Tool.ERASER) }
         binding.ivBrushPick.setOnClickListener { toggleTool(Tool.COLORPICK) }
-        // 自定义颜色（圆点显示当前色）
+        // 自定义颜色（圆点显示当前色）：点圆点弹出颜色 Popover（SV 面板 + 色相条 + HEX + 预设板，
+        // 实时改色；变暗层/收起按钮点一下就关，无确认按钮、不回退）。
         binding.colorDot.setOnClickListener {
-            showColorPicker(vm.brushColor) { c ->
-                vm.brushColor = c
-                syncAll()
-            }
+            binding.colorPopover.show(binding.colorDot, vm.brushColor)
+        }
+        binding.colorPopover.onColorChanged = { c ->
+            vm.brushColor = c
+            syncTopBar()
         }
         // 粗细
         binding.seekWidth.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -400,84 +402,7 @@ class MainActivity : AppCompatActivity(), ToastHost, PatternListener {
         }
     }
 
-    // MARK: - 取色器（HSV 三滑块，自定义颜色）
-
-    private fun showColorPicker(initial: Int, onPick: (Int) -> Unit) {
-        val hsv = FloatArray(3)
-        Color.colorToHSV(initial, hsv)
-
-        val dp = { v: Int -> (v * density).toInt() }
-        val preview = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).also { it.marginEnd = dp(14) }
-        }
-        fun refreshPreview() {
-            val c = Color.HSVToColor(hsv)
-            preview.background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(c)
-                setStroke((1.5f * density).toInt().coerceAtLeast(1), Color.parseColor("#26000000"))
-            }
-        }
-        refreshPreview()
-
-        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        fun addSlider(max: Int, label: String, index: Int) {
-            val col = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                )
-            }
-            val t = TextView(this).apply {
-                text = label
-                textSize = 12f
-                setTextColor(Color.parseColor("#8E8E93"))
-            }
-            val sb = SeekBar(this).apply {
-                this.max = max
-                progress = hsv[index].toInt()
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {
-                        if (fromUser) {
-                            hsv[index] = progress.toFloat()
-                            refreshPreview()
-                        }
-                    }
-                    override fun onStartTrackingTouch(sb: SeekBar) {}
-                    override fun onStopTrackingTouch(sb: SeekBar) {}
-                })
-            }
-            col.addView(t)
-            col.addView(sb)
-            rows.addView(col)
-        }
-        addSlider(359, "色相", 0)
-        addSlider(255, "饱和", 1)
-        addSlider(255, "亮度", 2)
-
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            setPadding(dp(20), dp(16), dp(20), dp(4))
-        }
-        content.addView(preview)
-        content.addView(rows)
-
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("自定义颜色")
-            .setView(content)
-            .setPositiveButton("确定", null)
-            .setNegativeButton("取消", null)
-            .create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                onPick(Color.HSVToColor(hsv))
-                dialog.dismiss()
-            }
-        }
-        dialog.show()
-    }
+    // MARK: - 速度标签
 
     private fun speedLabel(speed: Float): String =
         when {

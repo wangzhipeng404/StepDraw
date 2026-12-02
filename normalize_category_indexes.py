@@ -6,9 +6,10 @@
 对每个 data/<group>/<cat>/ 目录做：
     0. 没有 index.json 时自动扫描案例 JSON 生成
     1. 更新 index.json 的 name / emoji（映射表，未命中的保持原样）
-    2. 修正 items[].thumbnail 为 "<group>/<cat>/<id>.png"
-    3. 修正单个案例 JSON 里的 thumbnail 字段（不一致才写）
-    4. 重建 index.json（count 以 items 实际数量为准）
+    2. 补全 items[].name（缺失时从案例 JSON 读，最终兜底用 id）
+    3. 修正 items[].thumbnail 为 "<group>/<cat>/<id>.png"
+    4. 修正单个案例 JSON 里的 thumbnail 字段（不一致才写）
+    5. 重建 index.json（count 以 items 实际数量为准）
 
 用法:
     python normalize_category_indexes.py [仅处理指定 group ...]
@@ -346,6 +347,7 @@ def process_category(group, cat, cat_dir):
 
     changed_items = 0
     changed_cases = 0
+    changed_names = 0
     for item in items:
         cid = item.get("id")
         if not cid:
@@ -357,6 +359,7 @@ def process_category(group, cat, cat_dir):
             changed_items += 1
         # 修正案例文件里的 thumbnail
         case_path = os.path.join(cat_dir, f"{cid}.json")
+        case = None
         if os.path.isfile(case_path):
             try:
                 with open(case_path, "r", encoding="utf-8") as f:
@@ -368,6 +371,11 @@ def process_category(group, cat, cat_dir):
                     changed_cases += 1
             except Exception:
                 pass
+        # 补全 name：缺失时先取案例 JSON 的 name，最终兜底用 id
+        if not item.get("name"):
+            name = case.get("name") if isinstance(case, dict) else None
+            item["name"] = name if name else cid
+            changed_names += 1
 
     # 更新 name / emoji：NAME_MAP 里有映射则以其为准（可强制改名），
     # 没有映射时保留已有中文名，都没有则用目录名
@@ -387,7 +395,7 @@ def process_category(group, cat, cat_dir):
         json.dump(idx, f, ensure_ascii=False, separators=(",", ":"))
 
     print(f"  {idx.get('name')} [{group}/{cat}] {len(items)} 条, "
-          f"修正 thumbnail: index {changed_items}, 案例 {changed_cases}")
+          f"修正 thumbnail: index {changed_items}, 案例 {changed_cases}, 补 name {changed_names}")
     return len(items)
 
 

@@ -196,8 +196,12 @@ Component({
 
       const run = (rect) => {
         if (!rect) return;
-        const x = clamp(touch.clientX - rect.left, 0, rect.width);
-        const y = clamp(touch.clientY - rect.top, 0, rect.height);
+        // 抖音 TMA：触摸对象只有 x/y，且是【相对触发元素（cp-sv）的局部坐标】，
+        // 不能再减 rect.left/top（否则双扣，见详情页 touchPos 同款注释）；
+        // 微信有 clientX（视口坐标），照旧减。
+        const local = typeof touch.clientX !== 'number' && typeof touch.x === 'number';
+        const x = clamp(local ? touch.x : touch.clientX - rect.left, 0, rect.width);
+        const y = clamp(local ? touch.y : touch.clientY - rect.top, 0, rect.height);
 
         const saturation = (x / rect.width) * 100;
         const brightness = (1 - y / rect.height) * 100;
@@ -219,7 +223,9 @@ Component({
 
       const run = (rect) => {
         if (!rect) return;
-        const x = clamp(touch.clientX - rect.left, 0, rect.width);
+        // 抖音 TMA：x 是相对色相条的局部坐标，不扣 rect.left（同 onSvTouch 注释）
+        const local = typeof touch.clientX !== 'number' && typeof touch.x === 'number';
+        const x = clamp(local ? touch.x : touch.clientX - rect.left, 0, rect.width);
         const hue = (x / rect.width) * 360;
         this._applyHsv(hue, this.data.saturation, this.data.brightness, 'change');
       };

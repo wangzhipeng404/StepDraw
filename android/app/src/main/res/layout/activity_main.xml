@@ -4,13 +4,17 @@
      右侧：全高操作栏（保存/分享）
      底部：播放控制（轮廓/上一步/播放/下一步/重播/倍速/进度条）
      画布：全屏矩形，图案按适配变换居中留边距，边距区也能画 -->
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
     android:fitsSystemWindows="true"
     android:background="@color/canvas_bg">
+
+<LinearLayout
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical">
 
     <!-- ===== 顶部栏（绘画工具，单行；logo 在最左，工具区可横向滚动，与 web studio-top 的 overflow-x:auto 一致）===== -->
     <FrameLayout
@@ -376,3 +380,11 @@
             android:progress="0" />
     </LinearLayout>
 </LinearLayout>
+
+    <!-- 颜色 Popover：锚到"颜色"圆点，覆盖全屏变暗层承接点击关闭（实时改色，无确认按钮） -->
+    <com.stepdraw.android.ColorPopoverView
+        android:id="@+id/color_popover"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+</FrameLayout>

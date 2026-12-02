@@ -35,6 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlin.math.abs
 
@@ -452,7 +453,7 @@ class DrawingViewModel(private val activity: Activity) {
             // 一并清空（或被下一笔覆盖）→ 表现为「画下一笔时前面内容消失」。
             // 拷贝后每笔拥有独立点列，livePoints 可安全复用，撤销/清空也不受影响。
             val committed = UserStroke(
-                points = stroke.points.toList().toMutableList(),
+                points = stroke.points.toList(),
                 width = stroke.width,
                 color = stroke.color,
                 kind = stroke.kind,
@@ -468,23 +469,77 @@ class DrawingViewModel(private val activity: Activity) {
 
     // —— 填充（油漆桶）：点一下，填"被线条封闭的连通区域"（层空间 flood）——
 
+    private class FillJobResult(val mask: ByteArray?, val w: Int, val h: Int, val reason: String?)
+
+    /**
+     * 后台跑一条完整填充管线：取 underlay（带墙缓存）→ flood/套索 → 掩码放大回层分辨率。
+     * [points]：套索点列（漫水传空）；[work] 在 underlay 位图空间执行。
+     */
+    private suspend fun runFillJob(
+        input: FillInput,
+        points: List<PointF>,
+        work: (under: android.graphics.Bitmap, points: List<PointF>) -> FillResult,
+    ): FillJobResult {
+        val lw = (engine.layerWidth * engine.renderScale).toInt().coerceAtLeast(1)
+        val lh = (engine.layerHeight * engine.renderScale).toInt().coerceAtLeast(1)
+        return withContext(Dispatchers.Default) {
+            val under = getOrBuildUnderlay(input)
+            val res = work(under, points)
+            when (res) {
+                is FillResult.Ok ->
+                    FillJobResult(upscaleMask(res.mask, res.w, res.h, lw, lh), lw, lh, null)
+                is FillResult.Fail ->
+                    FillJobResult(null, 0, 0, res.reason)
+            }
+        }
+    }
+
     fun applyFill(layerX: Float, layerY: Float) {
         if (!drawingMode || tool != Tool.FILL) return
-        val under = engine.buildUnderlay()
-        if (under.width <= 0 || under.height <= 0) {
-            under.recycle()
-            return
+        // 种子必须换算到 underlay 的「恒等视图层空间」：underlay 用 fit(恒等) 画墙，
+        // 而 layerX/layerY 是当前视图(缩放/平移后)的屏幕坐标，直接用它做种子会在
+        // 缩放/平移下落到错误位置（与套索同源）。layerSeed 与橡皮擦同一口径。
+        val seed = layerSeed(layerX, layerY)
+        val sx = seed.x.toInt()
+        val sy = seed.y.toInt()
+
+        // 快速路径（与 web 一致）：命中「墙没变过」的已涂区域 → 复用旧掩码直接换色，
+        // 主线程同步完成、点下即见色（涂色本最常见操作：点已填过的块换个颜色）。
+        // 墙版本 = 当前用户笔画条数（笔画是墙的一部分，填充本身不作墙）。
+        val wallVer = engine.userActions.count { it is UserAction.Stroke }
+        for (i in engine.userActions.indices.reversed()) {
+            val a = engine.userActions[i]
+            if (a !is UserAction.Fill) continue
+            if (a.fill.wallVersion != wallVer) continue
+            if (isPointInMask(a.fill.mask, a.fill.w, sx, sy)) {
+                commitFill(a.fill.mask, a.fill.w, a.fill.h, wallVer)
+                return
+            }
         }
-        val res = floodFill(under, layerX.toInt(), layerY.toInt())
-        under.recycle()
-        when (res) {
-            is FillResult.Ok -> commitFill(res.mask, res.w, res.h)
-            is FillResult.Fail -> {
-                when (res.reason) {
-                    "border" -> showToast("这个区域不封闭（线条有缺口），颜色会流出去")
-                    "online" -> showToast("点这里的是线条，请点在线条围出的空白处")
-                    else -> showToast("这里填不了")
+
+        // 慢路径：对当前墙做漫水（重 CPU 活），整条管线放后台（见 fillScale 注释）。
+        // 主线程只留快照（acts + 墙 key + 缩放），其余全在后台。
+        val input = snapshotFillInput()
+        val fx = (sx * input.sc).toInt()
+        val fy = (sy * input.sc).toInt()
+        val seq = ++fillTaskSeq
+        showToast("填充中…")
+        scope.launch {
+            try {
+                val r = runFillJob(input, emptyList()) { under, _ -> floodFill(under, fx, fy) }
+                if (seq != fillTaskSeq) return@launch   // 期间又有新输入，旧结果作废
+                if (r.mask != null) {
+                    commitFill(r.mask, r.w, r.h, wallVer)
+                    hideToast()
+                } else {
+                    when (r.reason) {
+                        "border" -> showToast("这个区域不封闭（线条有缺口），颜色会流出去")
+                        "online" -> showToast("点这里的是线条，请点在线条围出的空白处")
+                        else -> showToast("这里填不了")
+                    }
                 }
+            } catch (t: Throwable) {
+                if (seq == fillTaskSeq) showToast("填充失败（${t.message ?: t::class.simpleName}）")
             }
         }
     }
@@ -494,15 +549,18 @@ class DrawingViewModel(private val activity: Activity) {
     fun beginLasso(layerX: Float, layerY: Float) {
         if (!drawingMode || tool != Tool.LASSOFILL) return
         engine.lassoPoints.clear()
-        engine.lassoPoints.add(PointF(layerX, layerY))
+        // 存「恒等视图层空间」坐标（layerSeed 去视图变换）：commitLasso 时 underlay 的墙
+        // 也画在该空间（buildUnderlay 用 fit+IDENTITY），点列与墙同空间才能在缩放/平移下
+        // 精确圈选。存原始触点会随视图缩放/平移错位（套索框与命中区域对不上）。
+        engine.lassoPoints.add(layerSeed(layerX, layerY))
         engine.markContentDirty()
     }
 
     fun extendLasso(layerX: Float, layerY: Float) {
         if (!drawingMode || tool != Tool.LASSOFILL || engine.lassoPoints.isEmpty()) return
-        val p = PointF(layerX, layerY)
+        val p = layerSeed(layerX, layerY)
         val last = engine.lassoPoints.last()
-        // 抽稀：≥1.5 层像素才追加（放大视图下圈选形状不失真）
+        // 抽稀：≥1.5 屏幕像素才追加（层空间距离×view.scale=屏幕距离，换算不变）
         val minDist = 1.5f / view.scale
         val dx = p.x - last.x
         val dy = p.y - last.y
@@ -520,25 +578,38 @@ class DrawingViewModel(private val activity: Activity) {
             engine.markContentDirty()
             return
         }
-        val under = engine.buildUnderlay()
-        val res = lassoFill(under, pts)
-        under.recycle()
-        when (res) {
-            is FillResult.Ok -> commitFill(res.mask, res.w, res.h)
-            is FillResult.Fail -> {
-                engine.markContentDirty()
-                when (res.reason) {
-                    "empty" -> showToast("套索区域太小")
-                    "nothing" -> showToast("圈住的区域没有被线条封闭（线条有缺口）")
-                    else -> showToast("这里填不了")
+        // 点列已是「恒等视图层空间」；按 fillScale 缩放到 underlay 位图空间后
+        // 整条管线放后台（见 fillScale/FILL_MAX_PIXELS 注释）。
+        val input = snapshotFillInput()
+        val scaled = pts.map { PointF(it.x * input.sc, it.y * input.sc) }
+        val wallVer = input.acts.count { it is UserAction.Stroke }
+        val seq = ++fillTaskSeq
+        showToast("填充中…")
+        scope.launch {
+            try {
+                val r = runFillJob(input, scaled) { under, p -> lassoFill(under, p) }
+                if (seq != fillTaskSeq) return@launch   // 期间又有新输入，旧结果作废
+                if (r.mask != null) {
+                    commitFill(r.mask, r.w, r.h, wallVer)
+                    hideToast()
+                } else {
+                    engine.markContentDirty()
+                    when (r.reason) {
+                        "empty" -> showToast("套索区域太小")
+                        "nothing" -> showToast("圈住的区域没有被线条封闭（线条有缺口）")
+                        else -> showToast("这里填不了")
+                    }
                 }
+            } catch (t: Throwable) {
+                engine.markContentDirty()
+                if (seq == fillTaskSeq) showToast("填充失败（${t.message ?: t::class.simpleName}）")
             }
         }
     }
 
     /** 把成功填充的区域入栈（填充在图案线之下、笔画之上） */
-    private fun commitFill(mask: ByteArray, w: Int, h: Int) {
-        val action = UserAction.Fill(UserFill(mask, w, h, brushColor))
+    private fun commitFill(mask: ByteArray, w: Int, h: Int, wallVersion: Int) {
+        val action = UserAction.Fill(UserFill(mask, w, h, brushColor, wallVersion))
         engine.userActions.add(action)
         undoStack.addLast(UndoDelta.Add)
         canUndo = true
@@ -697,6 +768,94 @@ class DrawingViewModel(private val activity: Activity) {
         val r = Runnable { ToastHost.instance?.hide() }
         toastRunnable = r
         mainHandler.postDelayed(r, 2000)
+    }
+
+    /** 撤掉"填充中…"之类的提示（填充成功时调用） */
+    private fun hideToast() {
+        toastRunnable?.let { mainHandler.removeCallbacks(it) }
+        ToastHost.instance?.hide()
+    }
+
+    // MARK: - 填充异步（与 web requestFloodFill/requestLassoFill 同构）
+    //
+    // 填充管线（underlay 光栅化 + 逐像素 flood/膨胀/套索）都是 O(画布面积) 的重活，
+    // 全分辨率（1080p≈2.6MP）在主线程跑会冻住帧循环数秒（"松手后填充隔几秒才出现"）。
+    // 与 web 同构的两层优化：
+    //  1. 整条管线放后台线程（buildUnderlay 也要——它要画全部图案+用户笔画，是重头）；
+    //  2. 填充分辨率按 FILL_MAX_PIXELS 封顶（同 web getFillDpr），掩码算完后放大回
+    //     层分辨率再入栈，下游渲染/擦除/导出零改动。
+    // fillTaskSeq 递增作废旧结果——期间又有新填充/内容变化就丢弃，
+    // 与 web 的 fillTaskSeq 作废在途任务一致。
+
+    private val FILL_MAX_PIXELS = 1_500_000
+    private var fillTaskSeq = 0L
+
+    // —— underlay（墙）缓存 ——
+    // buildUnderlay 要逐笔光栅化整个图案+用户笔画（软件位图，几百 ms~秒级），是慢路径的
+    // 主体耗时。墙壁只在「图案/步骤/进度/用户笔画集合」变化时才变：涂色场景连续填多个
+    // 区域时墙根本不变，缓存命中后每次只跑 flood（~百 ms），"点了就填"。
+    // key 用笔画集合的引用签名（不能用"条数"：画→画→撤销会回到旧条数但内容不同，
+    // 误命中会用旧墙，新画线挡不住漫水）。签名在主线程快照时算好，与 acts 同刻，
+    // 后台线程不读引擎可变字段（无竞态）。
+    private val underlayLock = Any()
+    private var underlayCache: android.graphics.Bitmap? = null
+    private var underlayCacheKey: String = ""
+
+    /** 填充输入快照（主线程取，后台用）：acts + 缩放 + 墙状态（key 原料） */
+    private class FillInput(
+        val acts: List<UserAction>,
+        val sc: Float,
+        val wallKey: String,
+    )
+
+    /** 主线程：快照 acts 与墙状态。笔画签名 = 各笔画引用串（新实例/增删必变）。 */
+    private fun snapshotFillInput(): FillInput {
+        val acts = engine.userActions.toList()
+        val strokeSig = buildString {
+            for (a in acts) if (a is UserAction.Stroke) append(',').append(System.identityHashCode(a.stroke))
+        }
+        val key = "${engine.drawingID}|${engine.currentStep}|${engine.stepProgress}|" +
+            strokeSig + "|${engine.layerWidth}x${engine.layerHeight}"
+        return FillInput(acts, fillScale(), key)
+    }
+
+    /** 后台取/建 underlay：key 命中复用，否则重建（重建在后台线程，不冻帧循环）。 */
+    private suspend fun getOrBuildUnderlay(input: FillInput): android.graphics.Bitmap =
+        withContext(Dispatchers.Default) {
+            synchronized(underlayLock) {
+                if (underlayCache != null && underlayCacheKey == input.wallKey) {
+                    return@withContext underlayCache!!
+                }
+            }
+            val bmp = engine.buildUnderlay(input.sc, input.acts)
+            synchronized(underlayLock) {
+                underlayCache = bmp    // 旧位图不 recycle，交 GC（在途 job 可能还在读它）
+                underlayCacheKey = input.wallKey
+            }
+            bmp
+        }
+
+    /** 填充管线相对层分辨率的缩放（≤1）：w*h*scale² ≤ FILL_MAX_PIXELS */
+    private fun fillScale(): Float {
+        val lw = engine.layerWidth
+        val lh = engine.layerHeight
+        if (lw <= 0 || lh <= 0) return 1f
+        val s = kotlin.math.sqrt(FILL_MAX_PIXELS.toDouble() / (lw * lh).toDouble())
+        return if (s < 1f) s.toFloat() else 1f
+    }
+
+    /** 把低分辨率掩码（nearest）放大回层分辨率。尺寸由主线程传入，lw/lh 在后台读引擎字段有竞态。 */
+    private fun upscaleMask(mask: ByteArray, w: Int, h: Int, lw: Int, lh: Int): ByteArray {
+        if (w == lw && h == lh) return mask
+        val out = ByteArray(lw * lh)
+        for (y in 0 until lh) {
+            val sy = minOf(y * h / lh, h - 1)
+            for (x in 0 until lw) {
+                val sx = minOf(x * w / lw, w - 1)
+                out[y * lw + x] = mask[sy * w + sx]
+            }
+        }
+        return out
     }
 
     fun destroy() {

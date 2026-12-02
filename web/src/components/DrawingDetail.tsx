@@ -7,9 +7,12 @@ import { STROKE_TYPES } from '../types';
 import { loadDrawing } from '../data/drawings';
 import { useDrawingPlayer } from '../hooks/useDrawingPlayer';
 import { useDrawingCanvas } from '../hooks/useDrawingCanvas';
-import { toImagePoint, zoomAnchored, IDENTITY_VIEW, buildUnderlay, isPointInMask, pickLineForRecolor, pickUserActionIndex, thinStrokePoints, snapStrokeToLine, getFillDpr, requestFloodFill } from '../utils/canvas';
+import { toImagePoint, zoomAnchored, IDENTITY_VIEW, buildUnderlay, isPointInMask, pickLineForRecolor, pickUserActionIndex, thinStrokePoints, snapStrokeToLine, getFillDpr, requestFloodFill, requestLassoFill, applyViewTransform, calculateStrokeLengths, getStrokePlayLength } from '../utils/canvas';
 import type { ViewTransform } from '../utils/canvas';
 import { Navbar } from './Navbar';
+import { Popover, type PopoverItem } from './Popover';
+import { ColorPopover } from './ColorPopover';
+import { imageToDrawing } from '../utils/imageProcessor';
 import preIcon from '../assets/pre.png';
 import playIcon from '../assets/play.png';
 import stopIcon from '../assets/stop.png';
@@ -24,14 +27,18 @@ import undoIcon from '../assets/undo.png';
 import clearIcon from '../assets/clear.png';
 import saveIcon from '../assets/save.png';
 import shareIcon from '../assets/share.png';
+import showroomIcon from '../assets/showroom.png';
+import convertIcon from '../assets/icon-image-convert.png';
 import stepLoopIcon from '../assets/stepLoop.png';
 import stepLoopIconActive from '../assets/stepLoopActive.png';
 import './DrawingDetail.css';
 
-// 颜色选项
-const COLOR_OPTIONS = ['#E53935', '#1E88E5', '#43A047', '#FB8C00', '#8E24AA', '#000000'];
-// 笔画粗细选项
-const STROKE_WIDTH_OPTIONS = [2, 4, 6, 8, 12];
+// 颜色选项（同小程序：7 色含白）
+const COLOR_OPTIONS = ['#E53935', '#1E88E5', '#43A047', '#FB8C00', '#8E24AA', '#000000', '#FFFFFF'];
+// 笔画粗细预设档（同小程序精简为 4 档，精确值用 popover 里的滑动条调）
+const PRESET_WIDTHS = [2, 6, 12, 24];
+const MIN_WIDTH = 1;
+const MAX_WIDTH = 40;
 
 // 视图缩放范围
 const MIN_SCALE = 0.3;
@@ -41,6 +48,29 @@ const clampScale = (s: number) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, s));
 // 活动指针（pan / pinch 用）
 interface ActivePointer { id: number; x: number; y: number; }
 const getPointerDistance = (a: ActivePointer, b: ActivePointer) => Math.hypot(b.x - a.x, b.y - a.y);
+
+// 触发按钮位置（视口坐标），popover/color-popover 据此锚定
+interface AnchorRect { left: number; top: number; width: number; height: number; }
+
+// 回放（放映）模拟状态：先逐笔播图案（到已播到的步骤为止），再按时间序回放用户内容。
+// 同 DrawingStudio / 小程序 show 页的速度逻辑。
+interface ReplaySim {
+  phase: 'pattern' | 'user';
+  step: number;
+  stepPx: number;
+  stepLengths: number[];
+  endStep: number;
+  uIndex: number;
+  uProgress: number;
+  uLens: number[];
+  last: number;
+  done: boolean;
+}
+
+// 粗细 -> 类别行圆点直径（px）：越粗点越大，单调
+function widthDotPx(w: number): number {
+  return Math.round(Math.min(24, 6 + w * 0.5));
+}
 
 // dataURL（PNG）-> Blob，供分享附带图片使用
 function dataUrlToBlob(dataUrl: string): Blob {
@@ -55,9 +85,12 @@ function dataUrlToBlob(dataUrl: string): Blob {
 interface DrawingCanvasProps {
   drawing: Drawing;
   onBack: () => void;
+  // 图转线稿成功后的回调：把内存态转换结果设为当前图案（父组件换 key 重建本组件，
+  // 自动重置用户绘制栈/撤销栈/播放进度，同小程序 applyConvertedDrawing 的复位清单）
+  onConverted?: (drawing: Drawing) => void;
 }
 
-function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
+function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
   const { state, actions, getGlobalProgress } = useDrawingPlayer({
     drawing,
     mode: 'continuous'
@@ -95,8 +128,22 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
   const [strokeColor, setStrokeColor] = useState('#000000');
   const [strokeWidth, setStrokeWidth] = useState(4);
   const [strokeType, setStrokeType] = useState<StrokeType>('pen');
-  // 绘制模式：选中画笔进入，再点同一支退出；非绘制模式下画布可缩放/平移
-  const [drawingMode, setDrawingMode] = useState(false);
+  // 绘制模式：进入页面即处于绘制模式（点右上角切换按钮可退到缩放/移动）
+  const [drawingMode, setDrawingMode] = useState(true);
+  // 当前颜色是否为自定义（不在预设色板中）/ 当前粗细是否为自定义（不在预设档位中）
+  const [isCustomColor, setIsCustomColor] = useState(false);
+  const [isCustomWidth, setIsCustomWidth] = useState(false);
+  // ==== 明牌类别行 + popover 直达 ====
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuRing, setMenuRing] = useState<'' | 'brush' | 'width' | 'more'>('');
+  const [menuAnchorRect, setMenuAnchorRect] = useState<AnchorRect | null>(null);
+  const [showColorPicker, setShowColorPicker] = useState(false);
+  const [converting, setConverting] = useState(false); // 图转线稿：转换中（期间入口不可再点）
+  // 图转线稿的隐藏文件选择器
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  // 回放（放映）：独立 rAF 循环驱动，先播图案再回放用户内容，结束回到正常状态
+  const [replaying, setReplaying] = useState(false);
+  const replayRef = useRef<(ReplaySim & { active: boolean }) | null>(null);
   // 填充失败提示（不封闭等），画布上轻量显示，几秒后自动消失
   const [fillHint, setFillHint] = useState<string | null>(null);
   const fillHintTimerRef = useRef<number | null>(null);
@@ -116,10 +163,12 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
   const viewRef = useRef<ViewTransform>({ ...IDENTITY_VIEW });
   // 手势状态：pan（单指/鼠标拖动）/ pinch（双指捏合）
   const activePointersRef = useRef<Map<number, ActivePointer>>(new Map());
-  const gestureModeRef = useRef<'none' | 'pan' | 'pinch' | 'pinchpan' | 'draw' | 'erase'>('none');
+  const gestureModeRef = useRef<'none' | 'pan' | 'pinch' | 'pinchpan' | 'draw' | 'erase' | 'lasso'>('none');
   const pinchStartRef = useRef<{ dist: number; view: ViewTransform; cx: number; cy: number } | null>(null);
   // 绘制模式下的双指缩放/平移：手势起始状态（距离/中点/视图），见 handlePointerDown
   const drawPointerIdRef = useRef<number | null>(null);
+  // 套索填充：圈选中的套索点列（图像 CSS 像素），抬起时与线条取交集形成封闭区域再填充
+  const lassoPointsRef = useRef<[number, number][]>([]);
   // 右键平移状态：canvas 的 pointermove 会被右键的 contextmenu/pointercancel 打断，
   // 所以右键平移单独用 document 级 mousemove/mouseup 驱动，状态也独立于此 ref（不受 handlePointerUp 影响）。
   const rightPanRef = useRef<{ active: boolean; x: number; y: number }>({ active: false, x: 0, y: 0 });
@@ -145,25 +194,63 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
   // 脏标记：画面不变时跳过整帧（3 次全屏 clearRect + 4 次全屏 drawImage 是白干）。
   // 依赖变化（播放进度/用户操作/轮廓开关）→ effect 重建 → 置脏；
   // ref 变化（视图变换/当前笔画）由事件处理器显式 markDirty。
+  // 回放期间交给回放循环渲染，这里空转（同 DrawingStudio）。
   const dirtyRef = useRef(true);
   const markDirty = useCallback(() => { dirtyRef.current = true; }, []);
+
+  // 套索圈选中的实时预览：顶层画虚线多边形 + 淡填充（图像坐标，跟随视图缩放/平移）。
+  // 线宽/虚线段长按当前视图缩放反缩（除以 scale），保持屏幕像素恒定、不随放大变粗。
+  // 同 DrawingStudio：render 每帧清空 brush 层后，把圈选中的套索补画上去。
+  const drawLassoPreview = useCallback(() => {
+    markDirty(); // 圈选中/圈选结束（含 commitLasso 后 mode 已复位）都刷一帧
+    if (gestureModeRef.current !== 'lasso') return;
+    const canvas = brushRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
+    // 尺寸取实时值（clientWidth/Height 与 renderLayers 同口径），不用可能过期的缓存
+    const cssW = canvas.clientWidth, cssH = canvas.clientHeight;
+    if (cssW === 0 || cssH === 0) return;
+    const pts = lassoPointsRef.current;
+    if (pts.length < 2) return;
+    const dpr = window.devicePixelRatio || 1;
+    const s = viewRef.current.scale;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    applyViewTransform(ctx, dpr, cssW, cssH, viewRef.current);
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(229, 57, 53, 0.12)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(229, 57, 53, 0.9)';
+    ctx.lineWidth = 1.5 / s; // 屏幕像素恒定，不随视图缩放变粗
+    ctx.setLineDash([6 / s, 4 / s]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }, [brushRef, markDirty]);
 
   useEffect(() => {
     dirtyRef.current = true;
     let animationId: number;
 
     const draw = () => {
-      if (dirtyRef.current) {
-        dirtyRef.current = false;
-        renderRef.current({
-          drawing,
-          currentStep: state.currentStep,
-          stepProgress: state.progress,
-          showOutline: state.showOutline,
-          userActions,
-          currentStroke: currentStrokeRef.current,
-          view: viewRef.current
-        });
+      // 回放期间由回放循环驱动渲染，这里空转，避免两个控制源抢画
+      if (!replayRef.current?.active) {
+        if (dirtyRef.current) {
+          dirtyRef.current = false;
+          renderRef.current({
+            drawing,
+            currentStep: state.currentStep,
+            stepProgress: state.progress,
+            showOutline: state.showOutline,
+            userActions,
+            currentStroke: currentStrokeRef.current,
+            view: viewRef.current
+          });
+          drawLassoPreview();
+        }
       }
       animationId = requestAnimationFrame(draw);
     };
@@ -173,7 +260,146 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
     return () => {
       cancelAnimationFrame(animationId);
     };
-  }, [drawing, state.currentStep, state.progress, state.showOutline, userActions]);
+  }, [drawing, state.currentStep, state.progress, state.showOutline, userActions, drawLassoPreview]);
+
+  // 回放循环：与正常播放同速度（100px/s × speed）逐帧推进，独立驱动画布。
+  // 与小程序 show 页 / DrawingStudio 同逻辑：图案阶段逐笔生长（只到已播到的步骤，
+  // 不提前露出未播步骤），再按时间序回放用户内容（填充瞬间出现、笔画按弧长生长）。
+  useEffect(() => {
+    if (!replaying) return;
+    const sim = replayRef.current;
+    if (!sim) { setReplaying(false); return; }
+    sim.active = true;
+    const actionsArr = userActionsRef.current;
+    const total = drawing.steps.length;
+    let animationId: number;
+
+    const finish = () => {
+      replayRef.current = null;
+      setReplaying(false);
+    };
+
+    const tick = (now: number) => {
+      const s = replayRef.current;
+      if (!s) return;
+      const dt = Math.min((now - s.last) / 1000, 0.1);
+      s.last = now;
+      // 与 useDrawingPlayer 同口径：100 * speed px/s（掉帧时 dt 变大补时间，总时长不变）
+      const px = 100 * state.speed * dt;
+
+      // ---- 推进模拟（同小程序 show 页 _renderTick）----
+      if (s.phase === 'pattern') {
+        s.stepPx += px;
+        while (s.step <= s.endStep) {
+          const len = s.stepLengths[s.step] || 0;
+          const done = len > 0 ? s.stepPx >= len : true;
+          if (!done) break;
+          s.stepPx = len > 0 ? s.stepPx - len : 0;
+          s.step += 1;
+        }
+        if (s.step > s.endStep) {
+          if (actionsArr.length > 0) s.phase = 'user';
+          else s.done = true;
+        }
+      } else {
+        let remaining = px;
+        while (s.uIndex < actionsArr.length) {
+          const a = actionsArr[s.uIndex];
+          if (a.kind === 'fill') { s.uIndex += 1; continue; }
+          const len = s.uLens[s.uIndex] || 0;
+          if (len <= 0) { s.uIndex += 1; s.uProgress = 0; continue; }
+          const need = len * (1 - s.uProgress);
+          if (remaining < need) { s.uProgress += remaining / len; remaining = 0; break; }
+          remaining -= need;
+          s.uIndex += 1;
+          s.uProgress = 0;
+        }
+        if (s.uIndex >= actionsArr.length) s.done = true;
+      }
+
+      // ---- 由模拟推导当前帧的渲染参数 ----
+      let currentStep: number;
+      let stepProgress: number;
+      let currentStroke: UserStroke | null = null;
+      let currentStrokeProgress = 1;
+      let revealed: UserAction[];
+
+      if (s.phase === 'pattern') {
+        currentStep = Math.min(s.step, total - 1);
+        const len = s.stepLengths[s.step] || 1;
+        stepProgress = s.step > s.endStep ? 1 : Math.min(s.stepPx / len, 1);
+        revealed = []; // 图案阶段不显示用户内容（与 show 页一致）
+      } else {
+        currentStep = s.endStep;
+        stepProgress = 1; // 图案已全部画完
+        revealed = actionsArr.slice(0, s.uIndex);
+        const cur = actionsArr[s.uIndex];
+        if (cur && cur.kind === 'stroke') {
+          currentStroke = cur.stroke;
+          currentStrokeProgress = s.uProgress;
+        }
+      }
+
+      renderRef.current({
+        drawing,
+        currentStep,
+        stepProgress,
+        showOutline: false,
+        userActions: revealed,
+        currentStroke,
+        currentStrokeProgress,
+        view: viewRef.current
+      });
+
+      if (s.done) { finish(); return; }
+      animationId = requestAnimationFrame(tick);
+    };
+
+    sim.last = performance.now();
+    animationId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(animationId);
+  }, [replaying, drawing, state.speed]);
+
+  // 开始回放：从头构建模拟状态（图案从第 0 步播到"已播到的步骤"，用户内容从第 0 条）
+  const startReplay = useCallback(() => {
+    if (replayRef.current?.active) return;
+    if (drawing.steps.length === 0) return;
+    const steps = drawing.steps;
+    // 填色步骤不占时长（到达即整块出现，同 useDrawingPlayer 的 getStrokePlayLength）
+    const stepLengths = steps.map(st => st.strokes.reduce((sum, s) => sum + getStrokePlayLength(s), 0));
+    const actionsArr = userActionsRef.current;
+    const uLens = actionsArr.map(a => a.kind === 'stroke' ? calculateStrokeLengths(a.stroke.points).totalLength : 0);
+    // 放映上限：只回放已播到的步骤（含该步），不提前露出未播步骤（同小程序 show 页 playedStep 上限）
+    replayRef.current = {
+      active: true,
+      phase: 'pattern',
+      step: 0, stepPx: 0,
+      stepLengths, endStep: state.currentStep,
+      uIndex: 0, uProgress: 0, uLens,
+      last: performance.now(),
+      done: false
+    };
+    setReplaying(true);
+  }, [drawing.steps, state.currentStep]);
+
+  // 停止回放
+  const stopReplay = useCallback(() => {
+    if (replayRef.current) replayRef.current.active = false;
+    replayRef.current = null;
+    setReplaying(false);
+  }, []);
+
+  const handleToggleReplay = useCallback(() => {
+    if (replaying) stopReplay();
+    else startReplay();
+  }, [replaying, startReplay, stopReplay]);
+
+  // 卸载：停止回放（组件按 drawing.id 重建，切换即触发清理）
+  useEffect(() => () => {
+    replayRef.current = null;
+    lassoPointsRef.current = [];
+    gestureModeRef.current = 'none';
+  }, [drawing.id]);
 
   // 使用 ref 存储当前笔画（完全参考小程序逻辑）
   const currentStrokeRef = useRef<UserStroke | null>(null);
@@ -303,6 +529,61 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
     fillTaskIdRef.current = id;
   }, [drawing, userActions, strokeColor, showFillHint, strokeCount, pushAction, state.currentStep, state.progress]);
 
+  // 套索填充收尾（异步，同 DrawingStudio）：套索点列（图像 CSS 像素）与可见线条取交集，
+  // 封闭在区域内的块填入当前色（区域外/不封闭部分不填，与油漆桶共用"墙"）。
+  // 不做"复用旧掩码"捷径：套索没有单一落点可判定"点在哪个已涂区域"，
+  // 直接重算掩码；重计算走下一任务（不冻画面），输入变化作废在途任务。
+  const commitLasso = useCallback(() => {
+    const pts = lassoPointsRef.current;
+    lassoPointsRef.current = [];
+    const rect = canvasRectRef.current;
+    if (!rect || pts.length < 3) return;
+    const dpr = window.devicePixelRatio || 1;
+    const dprEff = getFillDpr(rect.width, rect.height, dpr);
+
+    showFillHint('填充中…');
+    const under = buildUnderlay(
+      { cssW: rect.width, cssH: rect.height, dpr },
+      drawing,
+      userActions,
+      state.currentStep,
+      state.progress
+    );
+    if (!under) return;
+    // 契约（单一坐标系）：pts 是图像 CSS 像素，*dprEff 与 underlay（cssW*dprEff 画布）同空间
+    const physPts = pts.map(p => [p[0] * dprEff, p[1] * dprEff] as [number, number]);
+    const id = requestLassoFill(under.canvas, physPts, (resId, res) => {
+      if (resId !== fillTaskIdRef.current) return; // 输入变过，结果作废
+      if (!res.ok) {
+        if (res.reason === 'empty') showFillHint('套索区域太小');
+        else if (res.reason === 'nothing') showFillHint('圈住的区域没有被线条封闭（线条有缺口）');
+        return;
+      }
+      // 落点取套索内首个掩码像素（回放/拾取参考点），否则取套索首点
+      const mctx = res.canvas.getContext('2d');
+      let seed: [number, number] = pts[0];
+      if (mctx) {
+        const md = mctx.getImageData(0, 0, res.canvas.width, res.canvas.height).data;
+        const mw = res.canvas.width;
+        for (let i = 0; i < md.length; i += 4) {
+          if (md[i + 3] >= 128) { seed = [(i / 4 % mw) / dprEff, Math.floor(i / 4 / mw) / dprEff]; break; }
+        }
+      }
+      // 区域包围盒：取套索点列的 bbox（图像坐标）。掩码 ⊆ 套索多边形 ⊆ 其 bbox，
+      // 预筛只要求"可能命中"，超集无害
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const [x, y] of pts) {
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+      const fill: UserFill = { key: `fill-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, seed, color: strokeColor, mask: res.canvas, dprEff: under.dprEff, maskBBox: { minX, minY, maxX, maxY }, strokeCount };
+      setFillHint(null); // 成功：撤掉"填充中…"
+      pushAction({ kind: 'fill', fill });
+    });
+    fillTaskIdRef.current = id;
+  }, [drawing, userActions, strokeColor, showFillHint, strokeCount, pushAction, state.currentStep, state.progress]);
   // 橡皮擦：整笔擦除。点击/拖动落点处命中的最上层用户操作（笔画或填充）整块移除。
   // 命中用 pickUserActionIndex（探针法，含填充掩码）；记录 {index, action} 增量，
   // 撤销时把这块按原下标放回（橡皮擦可能删的是中间某条，不能简单删最后一条）。
@@ -403,6 +684,12 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
             markDirty();
           }
         }
+        // 套索中落下第二指：放弃圈选，交给缩放/平移
+        if (gestureModeRef.current === 'lasso') {
+          lassoPointsRef.current = [];
+          drawPointerIdRef.current = null;
+          markDirty();
+        }
         const [a, b] = pointers;
         const midX = (a.x + b.x) / 2;
         const midY = (a.y + b.y) / 2;
@@ -439,6 +726,14 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
         // 填充：单击落点即填充当前颜色，不拖拽
         applyFill(e.clientX, e.clientY);
         gestureModeRef.current = 'none';
+      } else if (strokeType === 'lassofill') {
+        // 套索填充：按下开始圈选，拖动连续记录点列，抬起与线条取交集填充
+        const p = toImage(e.clientX, e.clientY);
+        if (!p) return;
+        lassoPointsRef.current = [p];
+        drawPointerIdRef.current = e.pointerId; // move/up 靠它识别"是哪根手指在圈"
+        gestureModeRef.current = 'lasso';
+        markDirty(); // 首个圈选点立即预览
       } else if (strokeType === 'eraser') {
         // 橡皮擦：按下即擦一次，之后拖动持续擦（见 move 分支）
         eraseAt(e.clientX, e.clientY);
@@ -539,6 +834,33 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
       return;
     }
 
+    // 套索圈选：找当前圈选手指，追加坐标点（图像坐标），只重画顶层预览。
+    // 第二指落下的情况已在 handlePointerDown 处理（清预览并转 pinchpan），这里只兜底。
+    if (mode === 'lasso') {
+      if (e.pointerId !== drawPointerIdRef.current) return;
+      const p = toImage(e.clientX, e.clientY);
+      if (p) {
+        const pts = lassoPointsRef.current;
+        const last = pts[pts.length - 1];
+        if (last) {
+          const jump = Math.hypot(p[0] - last[0], p[1] - last[1]);
+          // 防呆：相邻点距离超过画布对角线一半 = 坏坐标事件（鼠标物理上不可能），
+          // 丢弃，否则单个野点会把套索多边形撑成跨画布的大块
+          const rect = canvasRectRef.current;
+          const diag = rect ? Math.hypot(rect.width, rect.height) / 2 : Infinity;
+          if (jump > diag) return;
+        }
+        // 抽稀：≥1.5 屏幕像素才追加（图像坐标按当前 scale 折算），
+        // 避免点过密拖慢填充，放大视图下圈选形状不失真（同 DrawingStudio）
+        const minDist = 1.5 / viewRef.current.scale;
+        if (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) >= minDist) {
+          pts.push(p);
+          markDirty();
+        }
+      }
+      return;
+    }
+
     // 绘制（绘制模式）
     if (mode === 'draw' && currentStrokeRef.current && e.pointerId === drawPointerIdRef.current) {
       const p = toImage(e.clientX, e.clientY);
@@ -583,10 +905,26 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
       // 新的一笔从下次按下开始
       if (remaining < 2) pinchStartRef.current = null;
       if (remaining < 2) gestureModeRef.current = 'none';
+    } else if (mode === 'lasso') {
+      if (e.pointerId !== drawPointerIdRef.current) {
+        // 第二根手指落进套索手势：撤销圈选（多指时交给 pinch，套索预览已无意义）
+        lassoPointsRef.current = [];
+        drawPointerIdRef.current = null;
+        gestureModeRef.current = 'none';
+      } else if (lassoPointsRef.current.length >= 3) {
+        drawPointerIdRef.current = null;
+        commitLasso(); // 圈内与线条取交集，封闭块填充
+      } else {
+        // 圈得太小（拖成了一次点击）：不产生填充，直接丢弃
+        lassoPointsRef.current = [];
+        drawPointerIdRef.current = null;
+        gestureModeRef.current = 'none';
+      }
+      markDirty(); // 圈选结束：清掉 brush 层上的套索预览
     } else if ((mode === 'pan' || mode === 'erase') && remaining === 0) {
       gestureModeRef.current = 'none';
     }
-  }, [commitStroke, markDirty]);
+  }, [commitStroke, commitLasso, markDirty]);
 
   // 撤销上一操作（笔画/填充/擦除共用增量栈）。
   // add 的逆操作=删最后一条；erase 的逆操作=把擦掉的按原下标放回；
@@ -753,6 +1091,93 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
     }
   }, [exportToDataURL, drawing, state.currentStep, state.progress]);
 
+  // 丢弃进行中的套索圈选（换工具/退出绘制模式时）：清点列 + 复位手势 + 清顶层预览
+  const discardLasso = useCallback(() => {
+    if (lassoPointsRef.current.length) {
+      lassoPointsRef.current = [];
+      if (gestureModeRef.current === 'lasso') gestureModeRef.current = 'none';
+      drawPointerIdRef.current = null;
+      markDirty();
+    }
+  }, [markDirty]);
+
+  // 图转线稿：选一张图 -> 限 600x600 采样 -> 提取线稿分步 -> 设为当前图案（内存态）。
+  // 转换成功后交给父组件换 drawing（key 变化重建本组件），自动清空用户内容/撤销栈/
+  // 播放状态/视图 —— 与小程序 applyConvertedDrawing 的复位清单等效。不改动 URL（分享仍指原图案）。
+  const handleImageFile = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = ''; // 允许重复选同一文件
+    if (!file) return;
+    setConverting(true);
+    // 让出一帧：converting 状态先渲染上屏，再进入同步计算（避免"点了没反应直接卡住"）
+    await new Promise<void>(r => requestAnimationFrame(() => r()));
+    try {
+      const d = await imageToDrawing(file);
+      onConverted?.(d);
+    } catch (err) {
+      console.error('图片转换失败:', err);
+      if ((err as Error)?.message === 'no-lines') {
+        alert('没能从图片里提取到有效线条，试试对比更强的线稿/黑白图');
+      } else {
+        alert('图片转换失败，请换一张图试试');
+      }
+    } finally {
+      setConverting(false);
+    }
+  }, [onConverted]);
+
+  // 取消颜色选择 = 收起面板。收起即生效：当前选中什么颜色就是什么颜色（无确认按钮、不回退）
+  const handleColorChange = useCallback((hex: string) => {
+    setStrokeColor(hex);
+    setIsCustomColor(!COLOR_OPTIONS.includes(hex));
+  }, []);
+
+  const handleCancelColorPicker = useCallback(() => {
+    setShowColorPicker(false);
+  }, []);
+
+  // 收起工具环：关环后动画结束再清 ring 数据（同小程序 _closeMenu：
+  // 不能同时清 —— 正在退场的环项会被替换，退场动画直接消失）
+  const closeMenu = useCallback(() => {
+    setMenuOpen(false);
+  }, []);
+  useEffect(() => {
+    if (menuOpen) return;
+    const t = setTimeout(() => {
+      setMenuRing('');
+    }, 320);
+    return () => clearTimeout(t);
+  }, [menuOpen]);
+
+  // 类别行点击：轮廓 => 直接开关；图转线稿 => 弹图选择；颜色 => 弹颜色 popover；
+  // 笔/粗细/更多 => 弹 popover 环（锚在按钮上方）。颜色环与网格环互斥。
+  const handleCategoryTap = useCallback((key: string, el?: HTMLButtonElement | null) => {
+    if (key === 'outline') {
+      actions.toggleOutline();
+      return;
+    }
+    if (key === 'convert') {
+      if (converting) return;
+      imageInputRef.current?.click();
+      return;
+    }
+    if (key === 'color') {
+      if (showColorPicker) { handleCancelColorPicker(); return; }
+      const r = el?.getBoundingClientRect();
+      if (r) setMenuAnchorRect({ left: r.left, top: r.top, width: r.width, height: r.height });
+      setShowColorPicker(true);
+      setMenuOpen(false); // 与网格 popover 互斥
+      return;
+    }
+    // 笔 / 粗细 / 更多
+    if (menuOpen && menuRing === key) { closeMenu(); return; }
+    const r = el?.getBoundingClientRect();
+    if (r) setMenuAnchorRect({ left: r.left, top: r.top, width: r.width, height: r.height });
+    setMenuRing(key as 'brush' | 'width' | 'more');
+    setMenuOpen(true);
+    setShowColorPicker(false); // 与颜色 popover 互斥
+  }, [actions, converting, showColorPicker, handleCancelColorPicker, menuOpen, menuRing, closeMenu]);
+
   // 切换画笔类型：点击某支画笔进入绘制模式，再点同一支则退出绘制模式
   const handleStrokeTypeSelect = useCallback((key: StrokeType) => {
     if (drawingMode && strokeType === key) {
@@ -760,10 +1185,94 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
       // 退出时收尾可能残留的笔画
       commitStroke();
     } else {
+      // 圈选中的套索在换工具时丢弃（半截圈选无意义）
+      discardLasso();
       setStrokeType(key);
       setDrawingMode(true);
     }
-  }, [drawingMode, strokeType, commitStroke]);
+  }, [drawingMode, strokeType, commitStroke, discardLasso]);
+
+  // 环上选项点击（笔 / 粗细 / 更多）
+  const handleMenuSelect = useCallback((key: string) => {
+    if (menuRing === 'brush') {
+      // 选中画笔 = 进入绘制模式（同原页语义，点同一支退出）
+      handleStrokeTypeSelect(key as StrokeType);
+      closeMenu();
+      return;
+    }
+    if (menuRing === 'width') {
+      const w = Number(key.slice('width-'.length));
+      setStrokeWidth(w);
+      setIsCustomWidth(!PRESET_WIDTHS.includes(w));
+      // 点预设档不收起（滑动条同步到该值，保持 popover 打开便于微调）
+      return;
+    }
+    if (menuRing === 'more') {
+      if (key === 'undo') handleUndo();
+      else if (key === 'clear') handleClear();
+      else if (key === 'save') handleExport();
+      else if (key === 'exportjson') handleExportJson();
+      else if (key === 'show') { handleToggleReplay(); closeMenu(); }
+      else if (key === 'share') { handleShare(); closeMenu(); }
+      // 撤销/清除/保存/导出JSON不收起（可连续用）；放映/分享收起
+      return;
+    }
+  }, [menuRing, handleStrokeTypeSelect, closeMenu, handleUndo, handleClear, handleExport, handleExportJson, handleToggleReplay, handleShare]);
+
+  // 粗细 popover 里的滑动条：拖动实时改粗细（不收起，松手后仍可点预设档）
+  const handleMenuSlider = useCallback((w: number) => {
+    setStrokeWidth(w);
+    setIsCustomWidth(!PRESET_WIDTHS.includes(w));
+  }, []);
+
+  // 环上选项数据（笔 / 粗细 / 更多；颜色走独立 color-popover）
+  const buildRingItems = useCallback((): PopoverItem[] => {
+    if (menuRing === 'brush') {
+      return STROKE_TYPES.map(t => ({
+        key: t.key,
+        name: t.name,
+        icon: t.icon,
+        iconActive: t.iconActive,
+        active: drawingMode && strokeType === t.key
+      }));
+    }
+    if (menuRing === 'width') {
+      // 粗细档：圆点大小映射线宽。当前粗细不在预设档位时，把中间一项换成当前值
+      const dots = PRESET_WIDTHS.map(w => ({
+        key: 'width-' + w,
+        dotPx: widthDotPx(w),
+        name: w + 'px',
+        active: !isCustomWidth && w === strokeWidth
+      }));
+      if (isCustomWidth) {
+        const idx = Math.min(dots.length - 1, 2);
+        dots.splice(idx, 1, {
+          key: 'width-' + strokeWidth,
+          dotPx: widthDotPx(strokeWidth),
+          name: strokeWidth + 'px',
+          active: true
+        });
+      }
+      return dots;
+    }
+    if (menuRing === 'more') {
+      return [
+        { key: 'undo', name: '撤销', icon: undoIcon },
+        { key: 'clear', name: '清除', icon: clearIcon },
+        { key: 'save', name: '保存', icon: saveIcon },
+        { key: 'exportjson', name: 'JSON', node: (
+          <svg className="item-icon" viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="#333" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-label="导出 JSON">
+            <path d="M12 3v12" />
+            <path d="M7 11l5 5 5-5" />
+            <path d="M4 20h16" />
+          </svg>
+        ) },
+        { key: 'show', name: '放映', icon: showroomIcon, active: replaying },
+        { key: 'share', name: '分享', icon: shareIcon }
+      ];
+    }
+    return [];
+  }, [menuRing, drawingMode, strokeType, strokeWidth, isCustomWidth, replaying]);
 
   // 复位视图：缩放/平移恢复原始大小与位置。
   // 用户笔画以图像坐标存储，视图复位后自动按比例缩回、位置复原。
@@ -776,8 +1285,10 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
   // 快捷切换模式：绘制模式 <-> 缩放/移动模式。
   // 进入绘制模式时沿用当前选中的画笔。
   const handleToggleDrawMode = useCallback(() => {
+    // 退出绘制模式时丢弃进行中的套索圈选
+    if (drawingMode) discardLasso();
     setDrawingMode(prev => !prev);
-  }, []);
+  }, [drawingMode, discardLasso]);
 
   // 滚轮缩放（鼠标 / 触控板）：以指针位置为锚点，绘制/缩放移动模式下均生效
   // （PC 上绘制时滚轮即放大缩小）。用原生非 passive 监听，才能 preventDefault 阻止页面滚动。
@@ -848,7 +1359,7 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
       {/* 导航栏 */}
       <Navbar showBack onBack={onBack} />
 
-      {/* 主内容区域 */}
+      {/* 主内容区域：画布占满剩余高度 */}
       <div className="main-content">
         {/* 画布区：三层 Canvas 叠加
             底层 outlineCanvas —— JSON 图案数据（轮廓/已完成步骤/动画笔画）
@@ -876,7 +1387,7 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
               style={{ touchAction: 'none', cursor: drawingMode ? 'crosshair' : 'grab' }}
             />
           </div>
-          {/* 步骤提示固定在右下角 */}
+          {/* 步骤提示：左上角（右上角放模式/复位按钮，左上角空） */}
           <div className="step-tip-overlay">
             <span className="tip-text">{currentStepData?.tip || ''}</span>
           </div>
@@ -884,6 +1395,16 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
           {fillHint && (
             <div className="fill-hint-overlay">
               <span className="fill-hint-text">{fillHint}</span>
+            </div>
+          )}
+          {/* 选色时画布变暗：仅覆盖画布区，点它关闭颜色 popover（同小程序 canvas-dim） */}
+          {showColorPicker && (
+            <div className="canvas-dim" onClick={handleCancelColorPicker} />
+          )}
+          {/* 状态徽标：图片转换中 / 回放中 */}
+          {(converting || replaying) && (
+            <div className="detail-status-badge">
+              {converting ? '⏳ 图片转换中…' : '▶ 回放中'}
             </div>
           )}
           {/* 右上角最边缘：视图复位按钮，点击恢复原始大小与位置 */}
@@ -903,176 +1424,146 @@ function DrawingCanvas({ drawing, onBack }: DrawingCanvasProps) {
             />
           </button>
         </div>
-
-        {/* 工具栏区域 */}
-        <div className="toolbar-wrapper">
-          {/* 播放控制栏 */}
-          <div className="control-bar">
-            <div className="control-btn-row">
-              <button
-                className={`control-btn outline-btn ${state.showOutline ? 'active' : ''}`}
-                onClick={actions.toggleOutline}
-                title="轮廓"
-              >
-                <img className="outline-icon" src={state.showOutline ? outlineIconActive : outlineIcon} alt="轮廓" />
-              </button>
-              <button
-                className="control-btn"
-                onClick={actions.prevStep}
-                title="上一步"
-              >
-                <img className="btn-icon" src={preIcon} alt="上一步" style={{ left: -3, top: 2 }} />
-              </button>
-              <button
-                className={`control-btn play-btn ${state.playing ? 'playing' : ''}`}
-                onClick={actions.togglePlay}
-                title={state.playing ? '暂停' : '播放'}
-              >
-                <img className="btn-icon" src={state.playing ? stopIcon : playIcon} alt={state.playing ? '暂停' : '播放'} style={{ top: 2 }} />
-              </button>
-              <button
-                className="control-btn"
-                onClick={actions.nextStep}
-                title="下一步"
-              >
-                <img className="btn-icon" src={nextIcon} alt="下一步" style={{ right: -3, top: 2 }} />
-              </button>
-              <button
-                className="control-btn"
-                onClick={actions.reset}
-                title="重播"
-              >
-                <img className="btn-icon" src={refreshIcon} alt="重播" style={{ top: 2, right: -2 }} />
-              </button>
-              <button
-                className={`control-btn speed-btn ${state.speed === 0.5 ? 'active' : ''}`}
-                onClick={actions.toggleSpeed}
-                title="切换倍速"
-              >
-                <span className="speed-text">{state.speed}x</span>
-              </button>
-              <button
-                className={`control-btn loop-btn ${state.loopCurrentStep ? 'active' : ''}`}
-                onClick={actions.toggleLoop}
-                title={state.loopCurrentStep ? '单步循环（开）' : '单步循环（关）'}
-              >
-                <img
-                  className="loop-icon"
-                  src={state.loopCurrentStep ? stepLoopIconActive : stepLoopIcon}
-                  alt="单步循环"
-                />
-              </button>
-            </div>
-          </div>
-
-          {/* 进度条 */}          <div className="progress-container">
-            <input
-              type="range"
-              min="0"
-              max="1"
-              step="0.01"
-              value={globalProgress}
-              onChange={(e) => actions.setGlobalProgress(parseFloat(e.target.value))}
-              className="progress-bar"
-            />
-          </div>
-
-          {/* 颜色选择器 */}
-          <div className="color-bar">
-            {COLOR_OPTIONS.map((color) => (
-              <button
-                key={color}
-                className={`color-item ${strokeColor === color ? 'active' : ''}`}
-                onClick={() => setStrokeColor(color)}
-                title={color}
-              >
-                <span className="color-circle" style={{ backgroundColor: color }} />
-              </button>
-            ))}
-            <label className="color-picker-label" title="选择任意颜色">
-              <input
-                type="color"
-                value={strokeColor}
-                onChange={(e) => setStrokeColor(e.target.value)}
-                className="color-picker-input"
-              />
-              <span className="color-circle" style={{ backgroundColor: strokeColor }} />
-            </label>
-          </div>
-
-          {/* 笔画粗细选择器 */}
-          <div className="stroke-width-bar">
-            {STROKE_WIDTH_OPTIONS.map((width) => (
-              <button
-                key={width}
-                className={`stroke-width-item ${strokeWidth === width ? 'active' : ''}`}
-                onClick={() => setStrokeWidth(width)}
-                title={`粗细：${width}`}
-              >
-                <span className="stroke-circle" style={{ width, height: width }} />
-              </button>
-            ))}
-            {/* 自定义画笔大小滑块 */}
-            <div className="stroke-width-slider-wrapper" title="自定义画笔大小">
-              <input
-                type="range"
-                min="1"
-                max="20"
-                value={strokeWidth}
-                onChange={(e) => setStrokeWidth(parseInt(e.target.value))}
-                className="stroke-width-slider"
-              />
-              <span className="stroke-width-value">{strokeWidth}</span>
-            </div>
-          </div>
-
-          {/* 画笔类型选择器：点击选中画笔进入绘制模式，再点同一支退出 */}
-          <div className="stroke-type-bar">
-            {STROKE_TYPES.map((type) => (
-              <button
-                key={type.key}
-                className={`stroke-type-item ${drawingMode && strokeType === type.key ? 'active' : ''}`}
-                onClick={() => handleStrokeTypeSelect(type.key)}
-                title={drawingMode && strokeType === type.key ? `${type.name}（点击退出）` : type.name}
-              >
-                <img
-                  className="stroke-type-icon"
-                  src={drawingMode && strokeType === type.key ? type.iconActive : type.icon}
-                  alt={type.name}
-                />
-                <span className="stroke-type-name">{type.name}</span>
-              </button>
-            ))}
-          </div>
-
-          {/* 绘图工具栏 */}
-          <div className="draw-tools-bar">
-            <button className="draw-tool-btn" onClick={handleUndo} title="撤销">
-              <img className="tool-btn-icon" src={undoIcon} alt="撤销" />
-            </button>
-            <button className="draw-tool-btn" onClick={handleClear} title="清除">
-              <img className="tool-btn-icon" src={clearIcon} alt="清除" />
-            </button>
-            <button className="draw-tool-btn save-btn" onClick={handleExport} title="保存图片">
-              <img className="tool-btn-icon" src={saveIcon} alt="保存" />
-            </button>
-            <button
-              className="draw-tool-btn export-json-btn"
-              onClick={handleExportJson}
-              title="导出绘制路径 JSON"
-            >
-              <svg className="tool-btn-icon" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-label="导出 JSON">
-                <path d="M12 3v12" />
-                <path d="M7 11l5 5 5-5" />
-                <path d="M4 20h16" />
-              </svg>
-            </button>
-            <button className="draw-tool-btn share-btn" onClick={handleShare} title="分享">
-              <img className="tool-btn-icon" src={shareIcon} alt="分享" />
-            </button>
-          </div>
-        </div>
       </div>
+
+      {/* 明牌类别行（播放栏上方）：轮廓 / 笔 / 颜色 / 粗细 / 图转线稿 / 更多，图标实时反映当前状态 */}
+      <div className="category-bar">
+        <button
+          className={`cat-item ${state.showOutline ? 'active' : ''}`}
+          onClick={() => handleCategoryTap('outline')}
+          title="轮廓"
+        >
+          <span className="cat-icon-wrap">
+            <img className="cat-icon" src={state.showOutline ? outlineIconActive : outlineIcon} alt="轮廓" />
+          </span>
+        </button>
+        <button
+          className={`cat-item ${drawingMode ? 'active' : ''}`}
+          onClick={(e) => handleCategoryTap('brush', e.currentTarget)}
+          title="画笔"
+        >
+          <span className="cat-icon-wrap">
+            {(() => {
+              const brush = STROKE_TYPES.find(t => t.key === strokeType) || STROKE_TYPES[0];
+              return <img className="cat-icon" src={drawingMode ? brush.iconActive : brush.icon} alt={brush.name} />;
+            })()}
+          </span>
+        </button>
+        <button
+          className={`cat-item ${isCustomColor ? 'active' : ''}`}
+          onClick={(e) => handleCategoryTap('color', e.currentTarget)}
+          title="颜色"
+        >
+          <span className="cat-icon-wrap">
+            <span className="cat-swatch" style={{ background: strokeColor }} />
+          </span>
+        </button>
+        <button
+          className={`cat-item ${isCustomWidth ? 'active' : ''}`}
+          onClick={(e) => handleCategoryTap('width', e.currentTarget)}
+          title="粗细"
+        >
+          <span className="cat-icon-wrap">
+            <span className="cat-dot" style={{ width: widthDotPx(strokeWidth), height: widthDotPx(strokeWidth) }} />
+          </span>
+        </button>
+        <button
+          className={`cat-item ${converting ? 'active' : ''}`}
+          onClick={(e) => handleCategoryTap('convert', e.currentTarget)}
+          title="图转线稿"
+          disabled={converting}
+        >
+          <span className="cat-icon-wrap">
+            <img className="cat-icon" src={convertIcon} alt="图转线稿" />
+          </span>
+        </button>
+        <button
+          className={`cat-item ${menuOpen && menuRing === 'more' ? 'active' : ''}`}
+          onClick={(e) => handleCategoryTap('more', e.currentTarget)}
+          title="更多"
+        >
+          <span className="cat-icon-wrap">
+            <span className="cat-text">⋯</span>
+          </span>
+        </button>
+      </div>
+
+      {/* 底部紧凑播放控制条 */}
+      <div className="play-bar">
+        <div className="control-btn-row">
+          <button className="mini-btn" onClick={actions.prevStep} title="上一步">
+            <img className="mini-icon" src={preIcon} alt="上一步" />
+          </button>
+          <button
+            className={`mini-btn play-btn ${state.playing ? 'playing' : ''}`}
+            onClick={actions.togglePlay}
+            title={state.playing ? '暂停' : '播放'}
+          >
+            <img className="mini-icon" src={state.playing ? stopIcon : playIcon} alt={state.playing ? '暂停' : '播放'} />
+          </button>
+          <button className="mini-btn" onClick={actions.nextStep} title="下一步">
+            <img className="mini-icon" src={nextIcon} alt="下一步" />
+          </button>
+          <button className="mini-btn" onClick={actions.reset} title="重播">
+            <img className="mini-icon" src={refreshIcon} alt="重播" />
+          </button>
+          <button
+            className={`mini-btn toggle ${state.loopCurrentStep ? 'active' : ''}`}
+            onClick={actions.toggleLoop}
+            title={state.loopCurrentStep ? '单步循环（开）' : '单步循环（关）'}
+          >
+            <img className="mini-icon" src={state.loopCurrentStep ? stepLoopIconActive : stepLoopIcon} alt="单步循环" />
+          </button>
+          <button
+            className={`speed-chip ${state.speed === 0.5 ? 'active' : ''}`}
+            onClick={actions.toggleSpeed}
+            title="切换倍速"
+          >
+            <span className="speed-text">{state.speed}x</span>
+          </button>
+        </div>
+        <input
+          type="range"
+          min="0"
+          max="1"
+          step="0.01"
+          value={globalProgress}
+          onChange={(e) => actions.setGlobalProgress(parseFloat(e.target.value))}
+          className="play-slider"
+          title="进度"
+        />
+      </div>
+
+      {/* 工具 popover（笔 / 粗细 / 更多）：环项点击 + 粗细滑动条 */}
+      <Popover
+        visible={menuOpen && menuRing !== ''}
+        items={buildRingItems()}
+        anchorRect={menuAnchorRect}
+        slider={menuRing === 'width'
+          ? { min: MIN_WIDTH, max: MAX_WIDTH, step: 1, value: strokeWidth, unit: 'px' }
+          : null}
+        onSelect={handleMenuSelect}
+        onSliderChange={handleMenuSlider}
+        onClose={closeMenu}
+      />
+
+      {/* 颜色 popover：锚"颜色"按钮上方，收起即生效，无确认按钮、不回退 */}
+      <ColorPopover
+        visible={showColorPicker}
+        value={strokeColor}
+        anchorRect={menuAnchorRect}
+        onChange={handleColorChange}
+        onClose={handleCancelColorPicker}
+      />
+
+      {/* 图转线稿的隐藏文件选择器 */}
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"
+        style={{ display: 'none' }}
+        onChange={handleImageFile}
+      />
     </div>
   );
 }
@@ -1087,9 +1578,13 @@ export function DrawingDetail() {
   const [drawing, setDrawing] = useState<Drawing | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
+  // 图转线稿的内存态覆盖：不为 null 时当前图案换成它（URL 不变，分享仍指原图案）
+  const [convertedDrawing, setConvertedDrawing] = useState<Drawing | null>(null);
 
   useEffect(() => {
     if (categoryId && drawingId) {
+      // 切换 URL 图案时清掉上一次会话里的转换结果
+      setConvertedDrawing(null);
       loadDrawing(categoryId, drawingId).then(data => {
         setDrawing(data);
         setLoading(false);
@@ -1107,6 +1602,13 @@ export function DrawingDetail() {
     navigate(-1);
   };
 
+  // 图转线稿成功：设为当前图案。换 key 重建 DrawingCanvas，自动清空用户内容/
+  // 撤销栈/播放状态/视图（同小程序 applyConvertedDrawing 的复位清单）；标题替换为图片文件名。
+  const handleConverted = useCallback((d: Drawing) => {
+    setConvertedDrawing(d);
+    document.title = d.name || '图片转换';
+  }, []);
+
   // 如果加载中或错误，显示加载状态
   if (loading || error) {
     return (
@@ -1120,11 +1622,19 @@ export function DrawingDetail() {
     );
   }
 
-  if (!drawing) {
+  const effectiveDrawing = convertedDrawing || drawing;
+  if (!effectiveDrawing) {
     return null;
   }
 
-  // key=drawing.id：切换图案时强制重建画布组件，重置用户绘制栈、撤销增量栈、
-  // 视图变换等实例状态，避免上一幅图的残留（撤销栈/画布内容）串到下一幅。
-  return <DrawingCanvas key={drawing.id} drawing={drawing} onBack={handleBack} />;
+  // key=drawing.id：切换图案（或图转线稿）时强制重建画布组件，重置用户绘制栈、
+  // 撤销增量栈、视图变换等实例状态，避免上一幅图的残留（撤销栈/画布内容）串到下一幅。
+  return (
+    <DrawingCanvas
+      key={effectiveDrawing.id}
+      drawing={effectiveDrawing}
+      onBack={handleBack}
+      onConverted={handleConverted}
+    />
+  );
 }

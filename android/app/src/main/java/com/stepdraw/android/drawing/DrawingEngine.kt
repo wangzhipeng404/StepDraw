@@ -410,24 +410,47 @@ class DrawingEngine {
     /**
      * 用户填充缓存。mask 是「层空间」位图（layerWidth×layerHeight，renderScale=1 时即位图尺寸），
      * 与引导/已完成线同坐标系：按层空间原点(0,0)画进缓存，blit 时叠加视图变换即可跟随缩放/平移。
+     *
+     * 增量（与 web bakedFills 前缀追加一致）：已涂区域按引用前缀匹配——只追加了新的
+     * 填充（或 contentVersion 因笔画变化而变、填充序列没动）时，只在旧缓存上补染新增块；
+     * 擦除/撤销破坏前缀 → 整层重建。避免"涂了 N 个区域后每次提交都把 N 块按全分辨率重染"。
      */
+    private var bakedFills: List<UserFill> = emptyList()
+
     private fun refreshFillCache(): Boolean {
         val key = "$drawingID|${layerWidth}x${layerHeight}|$contentVersion"
         if (key == fillCacheKey) return false
         fillCacheKey = key
-        if (userActions.none { it is UserAction.Fill }) {
+        val fills = userActions.filterIsInstance<UserAction.Fill>().map { it.fill }
+        if (fills.isEmpty()) {
             fillCache = null
+            bakedFills = emptyList()
+            return true
+        }
+        val existing = fillCache
+        // 前缀引用匹配 + 尺寸一致（尺寸变化后旧位图作废）→ 增量补染新增块
+        if (existing != null &&
+            existing.width == (layerWidth * renderScale).toInt() &&
+            existing.height == (layerHeight * renderScale).toInt() &&
+            bakedFills.size <= fills.size &&
+            bakedFills.withIndex().all { (i, f) -> fills[i] === f }
+        ) {
+            for (i in bakedFills.size until fills.size) {
+                val tint = tintMask(fills[i])
+                existing.canvas.drawBitmap(tint, 0f, 0f, null)
+                tint.recycle()
+            }
+            bakedFills = fills
             return true
         }
         val cache = newCache() ?: return true
-        for (a in userActions) {
-            if (a is UserAction.Fill) {
-                val tint = tintMask(a.fill)
-                cache.canvas.drawBitmap(tint, 0f, 0f, null)
-                tint.recycle()
-            }
+        for (f in fills) {
+            val tint = tintMask(f)
+            cache.canvas.drawBitmap(tint, 0f, 0f, null)
+            tint.recycle()
         }
         fillCache = cache
+        bakedFills = fills
         return true
     }
 
@@ -471,17 +494,21 @@ class DrawingEngine {
         val d = drawing
         outlinePaint.color = Color.WHITE
         canvas.drawRect(0f, 0f, layerWidth.toFloat(), layerHeight.toFloat(), outlinePaint)
-        if (d == null) return
-
+        // 层位图统一烘焙在「恒等视图」层空间；视图变换只由 blitLayer 施加一次。
+        // 这里不能再叠视图，否则会和 blitLayer 的视图叠加成两次（缩放/平移 2 倍速、且用旧视图）。
+        if (d == null) {
+            // 自由绘制：无图案，只在白底上画用户填充
+            fillCache?.blit(canvas, ViewTransform.IDENTITY, layerWidth.toFloat(), layerHeight.toFloat())
+            return
+        }
         val fit = currentFit(layerWidth.toFloat(), layerHeight.toFloat())
-        val v = view
-        guideCache?.blit(canvas, v, layerWidth.toFloat(), layerHeight.toFloat())
+        guideCache?.blit(canvas, ViewTransform.IDENTITY, layerWidth.toFloat(), layerHeight.toFloat())
         // 填充在引导之上、已完成图案线之下（涂色本效果：黑线压在色块上）
-        fillCache?.blit(canvas, v, layerWidth.toFloat(), layerHeight.toFloat())
-        doneCache?.blit(canvas, v, layerWidth.toFloat(), layerHeight.toFloat())
-        // 当前步骤动画部分（内容坐标 + 视图变换直接画）
+        fillCache?.blit(canvas, ViewTransform.IDENTITY, layerWidth.toFloat(), layerHeight.toFloat())
+        doneCache?.blit(canvas, ViewTransform.IDENTITY, layerWidth.toFloat(), layerHeight.toFloat())
+        // 当前步骤动画部分（内容坐标 + fit；视图由 blitLayer 施加）
         canvas.save()
-        applyContentTransform(canvas, fit, v)
+        applyContentTransform(canvas, fit, ViewTransform.IDENTITY)
         renderCurrentStep(canvas, d)
         canvas.restore()
     }
@@ -489,7 +516,9 @@ class DrawingEngine {
     /** 画 history 层：用户已完成笔画 */
     fun drawHistory(canvas: Canvas) {
         canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
-        strokeCache?.blit(canvas, view, layerWidth.toFloat(), layerHeight.toFloat())
+        // strokeCache 烘焙时已是「恒等视图」层空间，这里只按恒等视图合成进层位图；
+        // 视图变换只由 blitLayer 施加一次（再叠 view 会与 blitLayer 双重变换）。
+        strokeCache?.blit(canvas, ViewTransform.IDENTITY, layerWidth.toFloat(), layerHeight.toFloat())
     }
 
     /** 画 brush 层：正在画的一笔 + pencil 笔尖预览 */
@@ -497,8 +526,9 @@ class DrawingEngine {
         canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
         val live = liveStroke ?: return
         val fit = currentFit(layerWidth.toFloat(), layerHeight.toFloat())
+        // liveStroke 点列是内容坐标；只套 fit 进「恒等视图」层空间，视图由 blitLayer 施加。
         canvas.save()
-        applyContentTransform(canvas, fit, view)
+        applyContentTransform(canvas, fit, ViewTransform.IDENTITY)
         renderUserStroke(canvas, live, userPaint)
         canvas.restore()
     }
@@ -654,12 +684,20 @@ class DrawingEngine {
      * 构建「可见线条」合成图（层空间，透明底），用于漫水/套索填充的墙判定。
      * 包含：已完成图案步骤 + 当前步已生长部分 + 用户手绘笔画（笔画作墙）。
      * 已喷涂的填充是色块不是线，不作墙（与 web 一致）。
+     *
+     * [fillScale]：填充管线相对层分辨率的缩放（≤1，与 web getFillDpr 的 1.5MP 上限同构）：
+     * 逐像素 flood/套索是 O(画布面积)，全分辨率（1080p≈2.6MP）在低端机上要秒级；
+     * 掩码按 ~1.5MP 算、显示时放大回层尺寸，边界偏差 ≤0.5 掩码像素，肉眼不可见。
+     * [actions]：用户操作快照（主线程拷贝后传入），让本函数可安全在后台线程执行
+     * （期间主线程继续 tick/渲染，直接读可变 userActions 会 CME）。
      */
-    fun buildUnderlay(): Bitmap {
-        val w = (layerWidth * renderScale).toInt().coerceAtLeast(1)
-        val h = (layerHeight * renderScale).toInt().coerceAtLeast(1)
+    fun buildUnderlay(fillScale: Float = 1f, actions: List<UserAction>? = null): Bitmap {
+        val s = renderScale * fillScale.coerceIn(0.25f, 1f)
+        val w = (layerWidth * s).toInt().coerceAtLeast(1)
+        val h = (layerHeight * s).toInt().coerceAtLeast(1)
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp).apply { scale(renderScale, renderScale) }
+        val c = Canvas(bmp).apply { scale(s, s) }
+        val acts = actions ?: userActions
         val fit = currentFit(layerWidth.toFloat(), layerHeight.toFloat())
         val d = drawing
 
@@ -702,10 +740,10 @@ class DrawingEngine {
         }
 
         // 用户手绘笔画作墙（层空间烘焙，恒等视图；用实心平滑线，避免虚线/半透明产生墙缺口）
-        if (userActions.any { it is UserAction.Stroke }) {
+        if (acts.any { it is UserAction.Stroke }) {
             c.save()
             applyContentTransform(c, fit, ViewTransform.IDENTITY)
-            for (a in userActions) {
+            for (a in acts) {
                 if (a is UserAction.Stroke) {
                     val pts = a.stroke.points
                     if (pts.size >= 2) {
@@ -745,9 +783,10 @@ class DrawingEngine {
     /** 套索预览：圈选中的多边形（画在 brush 层，跟随视图）。无套索时返回 false。 */
     fun drawLassoPreview(canvas: Canvas): Boolean {
         if (lassoPoints.size < 2) return false
-        val fit = currentFit(layerWidth.toFloat(), layerHeight.toFloat())
         canvas.save()
-        applyContentTransform(canvas, fit, view)
+        // lassoPoints 由 layerSeed 换算为「underlay 位图空间」= 层位图坐标（fit 已含、无视图），
+        // 与 fillCache/strokeCache 的绘制口径一致：直接 1:1 画进层位图，不再叠 fit（否则双重适配），
+        // 视图变换由 blitLayer 统一施加一次。
         val p = Path().apply {
             moveTo(lassoPoints[0].x, lassoPoints[0].y)
             for (i in 1 until lassoPoints.size) lineTo(lassoPoints[i].x, lassoPoints[i].y)

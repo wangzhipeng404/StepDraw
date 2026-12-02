@@ -1,0 +1,186 @@
+/* 一笔一步 StepDraw - 颜色 popover（移植自 miniprogram/components/color-popover + color-picker） */
+
+/* 面板：无弹出动画（直接显示），无全屏遮罩（画布由页面 canvas-dim 变暗承接点击关闭） */
+.cpp-panel {
+  position: fixed;
+  z-index: 999;
+  background: #fff;
+  border-radius: 14px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.16), 0 2px 8px rgba(0, 0, 0, 0.06);
+  border: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+/* 三角箭头 */
+.cpp-arrow {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  background: #fff;
+  transform: rotate(45deg);
+  z-index: -1;
+}
+
+.cpp-arrow.bottom {
+  bottom: -7px;
+  margin-left: -7px;
+  border-right: 1px solid rgba(0, 0, 0, 0.06);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+.cpp-arrow.top {
+  top: -7px;
+  margin-left: -7px;
+  border-left: 1px solid rgba(0, 0, 0, 0.06);
+  border-top: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+/* 右上角收起按钮 */
+.cpp-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.06);
+  color: #666;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  z-index: 1;
+  padding: 0;
+}
+
+.cpp-close:hover {
+  background: rgba(0, 0, 0, 0.12);
+}
+
+/* ---- 内嵌颜色选择器（同 miniprogram/components/color-picker，rpx->px 换算 24rpx=12px 量级） ---- */
+.cpp-color-picker {
+  padding: 14px;
+  background: #fff;
+  border-radius: 14px;
+  box-sizing: border-box;
+}
+
+/* SV 面板 */
+.cp-sv {
+  position: relative;
+  height: 160px;
+  border-radius: 10px;
+  margin-bottom: 14px;
+  overflow: visible;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.cp-sv-dot {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 3px solid #fff;
+  box-sizing: border-box;
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.5);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+/* 色相条 */
+.cp-hue {
+  position: relative;
+  height: 16px;
+  border-radius: 8px;
+  margin-bottom: 14px;
+  background: linear-gradient(
+    to right,
+    #ff0000 0%,
+    #ffff00 17%,
+    #00ff00 33%,
+    #00ffff 50%,
+    #0000ff 67%,
+    #ff00ff 83%,
+    #ff0000 100%
+  );
+  cursor: pointer;
+  touch-action: none;
+}
+
+.cp-hue-dot {
+  position: absolute;
+  top: 50%;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 3px solid #fff;
+  box-sizing: border-box;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+/* HEX 输入行 */
+.cp-row {
+  display: flex;
+  align-items: center;
+  margin-bottom: 14px;
+}
+
+.cp-hex {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  height: 38px;
+  padding: 0 12px;
+  background: #f5f5f7;
+  border-radius: 10px;
+}
+
+.cp-hex-label {
+  color: #999;
+  font-size: 14px;
+  margin-right: 4px;
+}
+
+.cp-hex-input {
+  flex: 1;
+  height: 100%;
+  border: none;
+  background: transparent;
+  outline: none;
+  font-size: 14px;
+  color: #333;
+  font-family: Menlo, Consolas, monospace;
+  letter-spacing: 2px;
+}
+
+.cp-swatch {
+  width: 38px;
+  height: 38px;
+  margin-left: 10px;
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+  flex-shrink: 0;
+}
+
+/* 预设色板 */
+.cp-presets {
+  display: flex;
+  flex-wrap: wrap;
+  margin: -4px;
+}
+
+.cp-preset {
+  width: 28px;
+  height: 28px;
+  margin: 4px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+  transition: transform 0.1s;
+  cursor: pointer;
+}
+
+.cp-preset:active {
+  transform: scale(0.88);
+}

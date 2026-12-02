@@ -109,6 +109,13 @@
       "dir": "coloring/SantaClaus"
     },
     {
+      "id": "coloring/akayuki",
+      "name": "Akayuki",
+      "emoji": "",
+      "count": 22,
+      "dir": "coloring/akayuki"
+    },
+    {
       "id": "coloring/animal",
       "name": "动物",
       "emoji": "🦁",
@@ -128,6 +135,13 @@
       "emoji": "🦎",
       "count": 37,
       "dir": "coloring/axolotl"
+    },
+    {
+      "id": "coloring/bestie",
+      "name": "Bestie",
+      "emoji": "",
+      "count": 26,
+      "dir": "coloring/bestie"
     },
     {
       "id": "coloring/books",
@@ -317,6 +331,13 @@
       "emoji": "🪟",
       "count": 14,
       "dir": "coloring/stainedglass"
+    },
+    {
+      "id": "coloring/sungoku",
+      "name": "Sungoku",
+      "emoji": "",
+      "count": 42,
+      "dir": "coloring/sungoku"
     },
     {
       "id": "coloring/trippy",

@@ -74,7 +74,9 @@ fun floodFill(underlay: Bitmap, seedX: Int, seedY: Int): FillResult {
 
     val pixels = IntArray(w * h)
     underlay.getPixels(pixels, 0, w, 0, 0, w, h)
-    val wall = dilateWall(binarizeWall(pixels, w, h), w, h, WALL_DILATE)
+    // 二值化只做一遍：baseWall 供掩码用，wall 在其上膨胀（避免全幅重复扫像素）
+    val baseWall = binarizeWall(pixels, w, h)
+    val wall = dilateWall(baseWall, w, h, WALL_DILATE)
 
     // 种子在墙上（点在线条上）：无处可填
     if (wall[seedY * w + seedX] == 1.toByte()) return FillResult.Fail("online")
@@ -100,7 +102,6 @@ fun floodFill(underlay: Bitmap, seedX: Int, seedY: Int): FillResult {
     if (touchesBorder) return FillResult.Fail("border")
 
     // 输出掩码：连通域 + 1px 外扩，但不覆盖线条实体像素（baseWall，避免盖住线条）
-    val baseWall = binarizeWall(pixels, w, h)
     val mask = ByteArray(w * h)
     for (y in 0 until h) {
         for (x in 0 until w) {
@@ -147,8 +148,9 @@ fun lassoFill(underlay: Bitmap, points: List<PointF>): FillResult {
 
     val pixels = IntArray(w * h)
     underlay.getPixels(pixels, 0, w, 0, 0, w, h)
-    val wall = dilateWall(binarizeWall(pixels, w, h), w, h, WALL_DILATE)
+    // 二值化只做一遍：baseWall 供掩码用，wall 在其上膨胀（避免全幅重复扫像素）
     val baseWall = binarizeWall(pixels, w, h)
+    val wall = dilateWall(baseWall, w, h, WALL_DILATE)
 
     // 1) 套索内位图：实心填充套索多边形，采样 alpha
     val lassoBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
