@@ -110,7 +110,7 @@
     },
     {
       "id": "coloring/akayuki",
-      "name": "Akayuki",
+      "name": "akayuki",
       "emoji": "",
       "count": 22,
       "dir": "coloring/akayuki"
@@ -138,7 +138,7 @@
     },
     {
       "id": "coloring/bestie",
-      "name": "Bestie",
+      "name": "bestie",
       "emoji": "",
       "count": 26,
       "dir": "coloring/bestie"
@@ -334,7 +334,7 @@
     },
     {
       "id": "coloring/sungoku",
-      "name": "Sungoku",
+      "name": "sungoku",
       "emoji": "",
       "count": 42,
       "dir": "coloring/sungoku"
