@@ -58,7 +58,8 @@ Page({
     showOutline: true,
     totalSteps: 0,
     globalProgress: 0,
-    canvasSize: 0,
+    canvasW: 0,
+    canvasH: 0,
     // 绘图模式相关
     strokeColor: '#000000',
     strokeWidth: 4,
@@ -139,24 +140,28 @@ Page({
     this._resizeTimer = setTimeout(() => this._relayoutCanvas(), 150);
   },
 
-  // 测量画布容器 -> 正方形边长 = min(w,h) - 内边距；重初始化三层画布并作废离屏缓存。
-  // onReady 与 onResize 共用这条路径。
-  // 注意：画布 backing store 直接设成我们算出的 size（不读回节点 size）——
-  //       读回依赖 60ms 内的重排完成，时序脆弱；自己设值则确定。
+  // 画布铺满剩余空间（矩形）：宽 = 屏幕宽，高 = 容器高 —— 整块都是可手绘区域。
+  // 图案本身限制在"以屏幕宽为边长的正方形"内居中（见 getTransform），正方形之外的
+  // 上下留白同样可以画（同 web DrawingStudio：canvas 填满整块、图案居中留边）。
+  // 与 show 页同一口径，保证放映回放时用户笔画/填充（按画布像素坐标存储）严格对齐。
+  // 画布 backing store 直接设成我们算出的尺寸（不读回节点 size）——读回依赖 60ms 内的
+  // 重排完成，时序脆弱；自己设值则确定。
   _relayoutCanvas() {
+    const sys = wx.getSystemInfoSync();
     const q = wx.createSelectorQuery().in(this);
     q.select('#canvasWrapper').boundingClientRect().exec((res) => {
       const wrap = res && res[0];
       if (!wrap) return;
-      const PAD = 10; // css px（卡片内边距）
-      const size = Math.max(80, Math.floor(Math.min(wrap.width, wrap.height)) - PAD * 2);
+      const w = Math.max(80, Math.floor(sys.windowWidth));
+      const h = Math.max(80, Math.floor(wrap.height));
       // 尺寸没变就不用重建（旋转后可能回到原尺寸）。
       // 环的锚点不在这设：圆心 = 被点中的类别按钮中心（见 onCategoryTap 测量）。
-      if (size === this._lastCanvasSize && this.canvasesReady) {
+      if (w === this._lastCanvasW && h === this._lastCanvasH && this.canvasesReady) {
         return;
       }
       this.setData({
-        canvasSize: size
+        canvasW: w,
+        canvasH: h
       });
 
       // 等 stack 按新尺寸布局完成后再取节点
@@ -168,10 +173,10 @@ Page({
         query.exec((r2) => {
           if (!r2 || !r2[0] || !r2[0].node) return;
 
-          // 三层画布 backing store 统一设为 size（CSS 像素，无需乘 devicePixelRatio）
+          // 三层画布 backing store 统一设为 w×h（CSS 像素，无需乘 devicePixelRatio）
           const setup = (node) => {
-            node.width = size;
-            node.height = size;
+            node.width = w;
+            node.height = h;
             return node.getContext('2d');
           };
 
@@ -185,9 +190,10 @@ Page({
             this.brushCanvas = r2[2].node;
             this.brushCtx = setup(this.brushCanvas);
           }
-          this.canvasWidth = size;
-          this.canvasHeight = size;
-          this._lastCanvasSize = size;
+          this.canvasWidth = w;
+          this.canvasHeight = h;
+          this._lastCanvasW = w;
+          this._lastCanvasH = h;
           // 兼容旧导出逻辑
           this.canvasContext = this.outlineCtx;
           this.canvas = this.outlineCanvas;
@@ -422,17 +428,24 @@ Page({
     this.invalidateShareCover();
   },
 
-  // 获取画布变换矩阵（viewBox -> 画布 CSS 像素）
+  // 获取画布变换矩阵（viewBox -> 画布 CSS 像素）。
+  // 图案限制在"以屏幕宽为边长的正方形"内：正方形边长 = min(画布宽, 画布高)
+  // （竖屏即屏幕宽），居中放在画布中心 —— 正方形之外的上下留白也能画。
+  // 与 show 页同一公式，放映回放时图案与用户内容位置严格一致。
   getTransform() {
     const width = this.canvasWidth;
     const height = this.canvasHeight;
     const { viewBox } = this.data.drawing;
 
+    const square = Math.min(width, height);
     const patternWidth = viewBox[2] - viewBox[0];
     const patternHeight = viewBox[3] - viewBox[1];
-    const scale = Math.min(width / patternWidth, height / patternHeight);
-    const offsetX = (width - patternWidth * scale) / 2 - viewBox[0] * scale;
-    const offsetY = (height - patternHeight * scale) / 2 - viewBox[1] * scale;
+    const scale = Math.min(square / patternWidth, square / patternHeight);
+    // 正方形相对画布中心居中（竖屏正方形占满全宽，横向偏移为 0）
+    const squareLeft = (width - square) / 2;
+    const squareTop = (height - square) / 2;
+    const offsetX = squareLeft + (square - patternWidth * scale) / 2 - viewBox[0] * scale;
+    const offsetY = squareTop + (square - patternHeight * scale) / 2 - viewBox[1] * scale;
     return { scale, offsetX, offsetY };
   },
 
@@ -1607,7 +1620,7 @@ onCategoryTap(e) {
     // 基础速度：每秒绘制 100 像素
     const basePixelsPerSecond = 100;
     const interval = 50; // 50ms 间隔
-    const pixelsPerInterval = (basePixelsPerSecond / speed) * (interval / 1000);
+    const pixelsPerInterval = (basePixelsPerSecond * speed) * (interval / 1000);
 
     this.playTimer = setInterval(() => {
       const { currentStep, progress, totalSteps } = this.data;

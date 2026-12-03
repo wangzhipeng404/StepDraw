@@ -20,11 +20,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20rpx;
+  /* 画布铺满剩余空间（与详情页一致），去掉卡片 margin/padding */
   background: #fff;
-  margin: 20rpx;
-  border-radius: 16rpx;
-  box-shadow: 0 4rpx 16rpx rgba(0, 0, 0, 0.08);
   position: relative;
   overflow: hidden;
 }
@@ -60,17 +57,17 @@
   height: 100%;
 }
 
-/* 步骤提示固定在左下角（纯展示）；右下角留给录制悬浮按钮，避免重叠 */
+/* 步骤提示：左下、抬到倍速悬浮按钮上方（左下=倍速、右下=录制，都不与提示重叠） */
 .step-tip-overlay {
   position: absolute;
-  bottom: 20rpx;
-  left: 20rpx;
+  bottom: calc(140rpx + env(safe-area-inset-bottom));
+  left: 32rpx;
   right: auto;
   padding: 12rpx 20rpx;
   background: rgba(255, 255, 255, 0.9);
   border-radius: 8rpx;
   z-index: 10;
-  max-width: 70%;
+  max-width: 60%;
 }
 
 .tip-text {
@@ -81,6 +78,35 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
+}
+
+/* ========== 左下角倍速悬浮按钮 ========== */
+.speed-fab {
+  position: fixed;
+  left: 32rpx;
+  bottom: calc(48rpx + env(safe-area-inset-bottom));
+  min-width: 96rpx;
+  height: 72rpx;
+  padding: 0 24rpx;
+  border-radius: 36rpx;
+  background: #fff;
+  box-shadow: 0 8rpx 24rpx rgba(0, 0, 0, 0.18);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+  box-sizing: border-box;
+}
+
+.speed-fab-hover {
+  transform: scale(0.94);
+}
+
+.speed-fab-text {
+  font-size: 32rpx;
+  font-weight: 700;
+  color: #111;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ========== 右下角录制/发布悬浮按钮（open-type="uploadDouyinVideo"） ========== */

@@ -22,16 +22,16 @@ import sys
 
 # ==================== 配置 ====================
 SRC_DIR = r"E:\otherCode\SketchKit\sketch\json"          # 输入目录（放 LineDrawer 的 .json）
-OUT_DIR = "linedrawer_json_out"      # 输出目录
+OUT_DIR = r"C:\Users\epro\Downloads\hiroshima\linedrawer"      # 输出目录
 
 CATEGORY = "linedrawer"              # 类别 id（也是子目录名）
 CATEGORY_NAME = "线稿"                # 类别中文名
 EXTRA_TAGS = ["线稿", "LineDrawer"]   # 每个案例的 tags
 
 PER_CATEGORY = 0                     # 最多转换多少条; 0 = 全部
-TARGET_SIZE = 256                    # 输出 viewBox 边长
+TARGET_SIZE = 512                    # 输出 viewBox 边长
 RESCALE = True                       # 按包围盒等比缩放居中到 TARGET_SIZE
-STROKE_WIDTH = 3.0                   # 默认笔宽
+STROKE_WIDTH = 1.5                   # 默认笔宽
 FORCE_WIDTH = 0                      # >0 时强制统一笔宽; 0 = 用数据里的/默认值
 BEZIER_SEG = 8                       # 贝塞尔曲线采样段数
 FORCE_BEZIER = False                 # True = 把每笔划按三次贝塞尔解读

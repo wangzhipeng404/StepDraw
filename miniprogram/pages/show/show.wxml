@@ -1,11 +1,12 @@
 <!-- 一笔一笔 StepDraw - 小程序展示模式页 -->
 <!-- 入口一：长按分类卡片进入；入口二：详情页"放映"按钮（先播图案，再回放用户笔迹） -->
-<!-- 画布交互：单击 停止/启动播放，双击 显示/隐藏轮廓，长按 隐藏彩蛋-保存视频；页面下拉 重新播放 -->
+<!-- 画布交互：单击 停止/启动播放，双击 显示/隐藏轮廓，长按 唤出右下角录制按钮；页面下拉 重新播放 -->
+<!-- 悬浮按钮：左下角 倍速切换（0.5~4x 轮询）；右下角 录制（长按唤出，点它才开始；录制中再点取消） -->
 <view class="show">
   <view class="main-content">
     <view class="canvas-wrapper">
       <view class="canvas-container">
-        <view class="canvas-stack" style="width: {{canvasSize}}px; height: {{canvasSize}}px;">
+        <view class="canvas-stack" style="width: {{canvasW}}px; height: {{canvasH}}px;">
           <!-- 单层 2D 画布：播放图案/用户笔迹，同时也是保存视频的录制场景。
                视频录制用【离屏】WebGL 画布（wx.createOffscreenCanvas，页面里不放录制画布）：
                texImage2D 直接以这张 2D 画布为纹理源，省掉 getImageData 的 GPU→CPU→GPU 往返
@@ -19,11 +20,23 @@
             bindlongpress="onCanvasLongPress"
           ></canvas>
         </view>
-        <!-- 步骤提示固定在右下角（纯展示，无交互）；放映回放阶段显示"你的作品" -->
+        <!-- 步骤提示固定在左下角（纯展示，无交互），抬到倍速按钮上方；放映回放阶段显示"你的作品" -->
         <view class="step-tip-overlay">
           <text class="tip-text">{{phaseText || (drawing && drawing.steps[currentStep] ? drawing.steps[currentStep].tip : '')}}</text>
         </view>
       </view>
     </view>
+  </view>
+
+  <!-- 左下角倍速悬浮按钮：点击轮询 0.5 / 0.75 / 1 / 1.25 / 1.5 / 2 / 4 倍速，文案实时显示当前值 -->
+  <view class="speed-fab" bindtap="onSpeedTap" hover-class="speed-fab-hover">
+    <text class="speed-fab-text">{{speed}}x</text>
+  </view>
+
+  <!-- 右下角录制悬浮按钮：长按画布后显示（不再长按直接录制），点它确认后才开始录制；
+       录制中变红 + 显示停止方块，再点一次取消 -->
+  <view wx:if="{{showRecordBtn}}" class="record-fab {{recording ? 'recording' : ''}}" bindtap="onRecordTap" hover-class="record-fab-hover">
+    <image wx:if="{{!recording}}" class="record-fab-icon" src="/images/showroom.png" mode="aspectFit" />
+    <view wx:else class="record-fab-stop"></view>
   </view>
 </view>

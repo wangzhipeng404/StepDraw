@@ -11,7 +11,7 @@
     <!-- 画布区：三层 Canvas 叠加（同原页：outline / history / brush，导出时才合并） -->
     <view class="canvas-wrapper" id="canvasWrapper">
       <view class="canvas-container">
-        <view class="canvas-stack" style="width: {{canvasSize}}px; height: {{canvasSize}}px;">
+        <view class="canvas-stack" style="width: {{canvasW}}px; height: {{canvasH}}px;">
           <canvas type="2d" id="outlineCanvas" class="drawing-canvas"></canvas>
           <canvas type="2d" id="historyCanvas" class="drawing-canvas"></canvas>
           <canvas

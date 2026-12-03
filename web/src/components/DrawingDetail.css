@@ -22,32 +22,26 @@
   overflow: hidden;
 }
 
-/* 画布区域 */
+/* 画布区域：铺满剩余空间（全出血，整块可手绘） */
 .canvas-wrapper {
   flex: 1;
   min-height: 0;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 12px;
+  align-items: stretch;
+  justify-content: stretch;
   background: #fff;
-  margin: 12px;
-  border-radius: 16px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
   position: relative;
   overflow: hidden;
 }
 
 /* 三层画布叠放容器：相对定位撑开尺寸，内部三层绝对定位完全重合。
-   正方形，边长 = min(可用宽, 可用高)，由 CSS aspect-ratio + max 约束。 */
+   矩形，宽=容器宽、高=容器高，完全填满；图案限制在"以宽度为边长的正方形"内
+   居中（getTransform 负责），正方形之外的上下留白也能画。 */
 .canvas-stack {
   position: relative;
   background: #fff;
   width: 100%;
-  max-width: 100%;
-  aspect-ratio: 1;
-  max-height: 100%;
-  border-radius: 8px;
+  height: 100%;
   overflow: hidden;
 }
 

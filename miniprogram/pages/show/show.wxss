@@ -20,11 +20,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20rpx;
+  /* 画布铺满剩余空间（与详情页一致），去掉卡片 margin/padding */
   background: #fff;
-  margin: 20rpx;
-  border-radius: 16rpx;
-  box-shadow: 0 4rpx 16rpx rgba(0, 0, 0, 0.08);
   position: relative;
   overflow: hidden;
 }
@@ -60,19 +57,106 @@
   height: 100%;
 }
 
-/* 步骤提示固定在右下角（纯展示） */
+/* 步骤提示：左下、抬到倍速悬浮按钮上方（左下=倍速、右下=录制，都不与提示重叠） */
 .step-tip-overlay {
   position: absolute;
-  bottom: 20rpx;
-  right: 20rpx;
+  bottom: calc(140rpx + env(safe-area-inset-bottom));
+  left: 32rpx;
+  right: auto;
   padding: 12rpx 20rpx;
   background: rgba(255, 255, 255, 0.9);
   border-radius: 8rpx;
   z-index: 10;
+  max-width: 60%;
 }
 
 .tip-text {
   font-size: 28rpx;
   color: #333;
   font-weight: 500;
+}
+
+/* ========== 左下角倍速悬浮按钮 ========== */
+.speed-fab {
+  position: fixed;
+  left: 32rpx;
+  bottom: calc(48rpx + env(safe-area-inset-bottom));
+  min-width: 96rpx;
+  height: 72rpx;
+  padding: 0 24rpx;
+  border-radius: 36rpx;
+  background: #fff;
+  box-shadow: 0 8rpx 24rpx rgba(0, 0, 0, 0.18);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+  box-sizing: border-box;
+}
+
+.speed-fab-hover {
+  transform: scale(0.94);
+}
+
+.speed-fab-text {
+  font-size: 32rpx;
+  font-weight: 700;
+  color: #111;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ========== 右下角录制悬浮按钮（长按画布后显示） ========== */
+.record-fab {
+  position: fixed;
+  right: 32rpx;
+  bottom: calc(48rpx + env(safe-area-inset-bottom));
+  width: 104rpx;
+  height: 104rpx;
+  padding: 0;
+  margin: 0;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 8rpx 24rpx rgba(0, 0, 0, 0.18);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+  box-sizing: border-box;
+}
+
+.record-fab-hover {
+  transform: scale(0.94);
+}
+
+.record-fab-icon {
+  width: 56rpx;
+  height: 56rpx;
+}
+
+/* 录制中：按钮变红 + 呼吸光晕，中间显示停止方块，再点一次取消 */
+.record-fab.recording {
+  background: #E53935;
+}
+
+.record-fab.recording::before {
+  content: '';
+  position: absolute;
+  inset: -10rpx;
+  border-radius: 50%;
+  border: 4rpx solid rgba(229, 57, 53, 0.55);
+  animation: fabPulse 1.2s ease-out infinite;
+}
+
+/* 录制中：停止方块（圆角，白底） */
+.record-fab-stop {
+  width: 34rpx;
+  height: 34rpx;
+  border-radius: 6rpx;
+  background: #fff;
+}
+
+@keyframes fabPulse {
+  0%   { transform: scale(0.9); opacity: 0.9; }
+  70%  { transform: scale(1.25); opacity: 0; }
+  100% { transform: scale(1.25); opacity: 0; }
 }

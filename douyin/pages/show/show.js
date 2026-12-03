@@ -36,10 +36,11 @@ Page({
     currentStep: 0,
     progress: 0,
     playing: false,
-    speed: 0.5,
+    speed: 1,
     totalSteps: 0,
     globalProgress: 0,
-    canvasSize: 0,
+    canvasW: 0,
+    canvasH: 0,
     // 轮廓默认隐藏，双击画布切换显示
     showOutline: false,
     // 用户是否画过（放映回放模式下决定是否在图案播完后接用户内容回放）
@@ -126,16 +127,13 @@ Page({
       this.loadDrawing(drawingId);
     }
 
-    // 获取屏幕尺寸，计算 Canvas 大小（正方形）
+    // 画布铺满剩余空间（宽=屏宽、高=窗口高，整块可看/可点），图案限制在
+    // "以屏幕宽为边长的正方形"内居中（见 getTransform）——与详情页同一口径，
+    // 保证放映回放时用户笔画/填充（按画布像素坐标存储）严格对齐、能正常播放。
     const systemInfo = tt.getSystemInfoSync();
-    const rpxToPx = systemInfo.windowWidth / 750;
-
-    // 容器 margin: 20rpx + padding: 20rpx，每边 40rpx，两边 80rpx
-    const containerMargin = 80 * rpxToPx;
-    const canvasSize = systemInfo.windowWidth - containerMargin;
-
     this.setData({
-      canvasSize
+      canvasW: Math.max(80, Math.floor(systemInfo.windowWidth)),
+      canvasH: Math.max(80, Math.floor(systemInfo.windowHeight))
     });
   },
 
@@ -205,17 +203,40 @@ Page({
     this.startPlay();
   },
 
-  // 获取画布变换矩阵（viewBox -> 画布 CSS 像素）
+  // 倍速切换：左下角悬浮按钮点击，按档位轮询。播放/用户回放的定时器启动时读取 speed，
+  // 所以"正在播放时切换"需要重启定时器才生效（同微信端 onSpeedTap）；暂停时只改 data，
+  // 下次播放按新速度。录制中的速度在 startRecording 里已锁住（_recSpeed），不影响正在录的视频。
+  SPEEDS: [0.5, 0.75, 1, 1.25, 1.5, 2, 4],
+  onSpeedTap() {
+    const speeds = this.SPEEDS;
+    const idx = speeds.indexOf(this.data.speed);
+    const next = speeds[(idx + 1) % speeds.length];
+    this.setData({ speed: next });
+    tt.showToast({ title: next + 'x', icon: 'none', duration: 800 });
+    if (this.data.playing) {
+      if (this.playTimer) { clearInterval(this.playTimer); this.playTimer = null; }
+      if (this._phase === 'user') this.startUserPlayback(false);
+      else this.startPlay();
+    }
+  },
+
+  // 获取画布变换矩阵（viewBox -> 画布 CSS 像素）。
+  // 图案限制在"以屏幕宽为边长的正方形"内：正方形边长 = min(画布宽, 画布高)
+  // （竖屏即屏幕宽），居中放在画布中心 —— 正方形之外的上下留白不影响图案。
+  // 与详情页同一公式，两页图案与用户内容位置严格一致。
   getTransform() {
     const width = this.canvasWidth;
     const height = this.canvasHeight;
     const { viewBox } = this.data.drawing;
 
+    const square = Math.min(width, height);
     const patternWidth = viewBox[2] - viewBox[0];
     const patternHeight = viewBox[3] - viewBox[1];
-    const scale = Math.min(width / patternWidth, height / patternHeight);
-    const offsetX = (width - patternWidth * scale) / 2 - viewBox[0] * scale;
-    const offsetY = (height - patternHeight * scale) / 2 - viewBox[1] * scale;
+    const scale = Math.min(square / patternWidth, square / patternHeight);
+    const squareLeft = (width - square) / 2;
+    const squareTop = (height - square) / 2;
+    const offsetX = squareLeft + (square - patternWidth * scale) / 2 - viewBox[0] * scale;
+    const offsetY = squareTop + (square - patternHeight * scale) / 2 - viewBox[1] * scale;
     return { scale, offsetX, offsetY };
   },
 
@@ -583,7 +604,7 @@ Page({
     // 注意用页面方法 this.getStrokeLength(points)（参数是点列）；
     // 模块级 getStrokeLength(stroke) 参数是笔画对象，别混用。填充没有长度，记 0。
     const lens = actions.map(a => a.kind === 'stroke' ? this.getStrokeLength(a.stroke.points || []) : 0);
-    const pixelsPerInterval = (100 / speed) * (50 / 1000);
+    const pixelsPerInterval = (100 * speed) * (50 / 1000);
 
     this.playTimer = setInterval(() => {
       // 连续多条填充在同一帧内直接出现（填充无动画，不占时长）
@@ -633,7 +654,7 @@ Page({
     // 基础速度：每秒绘制 100 像素
     const basePixelsPerSecond = 100;
     const interval = 50; // 50ms 间隔
-    const pixelsPerInterval = (basePixelsPerSecond / speed) * (interval / 1000);
+    const pixelsPerInterval = (basePixelsPerSecond * speed) * (interval / 1000);
 
     this.playTimer = setInterval(() => {
       const { currentStep, progress } = this.data;
@@ -1083,7 +1104,7 @@ Page({
     });
   },
 
-  // 推进渲染模拟：进度按【真实墙钟时间】推进（与可见播放同款速度 100px/s ÷ speed），
+  // 推进渲染模拟：进度按【真实墙钟时间】推进（与可见播放同款速度 100px/s × speed），
   // 而不是按"每帧固定增量"——帧率掉下去（比如复杂图案）也不会让视频变慢/变短，
   // 录出的播放节奏和页面一致、总时长 = 总像素 ÷ 速度（与估算一致）。
   // 推进过程中把"完成的部分"烙进增量层，_renderRecordFrame 只做三层合成。
@@ -1093,8 +1114,8 @@ Page({
     const now = Date.now();
     const dt = Math.min((now - this._recLastTick) / 1000, 1); // 夹一下，防切后台回来跳一大截
     this._recLastTick = now;
-    // 速度与可见播放同公式：100/speed px/s（speed=0.5 即 200px/s），估算时长同口径
-    const px = (100 / this._recSpeed) * dt;
+    // 速度与可见播放同公式：100*speed px/s（speed=0.5 即 50px/s），估算时长同口径
+    const px = (100 * this._recSpeed) * dt;
 
     if (sim.phase === 'pattern') {
       sim.stepPx += px;
@@ -1267,7 +1288,7 @@ Page({
     for (const a of this.userActions) {
       if (a.kind === 'stroke') px += this.getStrokeLength(a.stroke.points || []);
     }
-    return Math.max(1, Math.round(px / (100 / speed)));
+    return Math.max(1, Math.round(px / (100 * speed)));
   },
 
 
@@ -1286,7 +1307,7 @@ Page({
       return;
     }
 
-    // 构建渲染模拟状态：与可见播放同款速度（100px/s ÷ speed），但独立推进。
+    // 构建渲染模拟状态：与可见播放同款速度（100px/s × speed），但独立推进。
     // 进度按"真实墙钟时间"推进（见 _renderTick），帧率掉下去也不会让视频变慢/变短。
     const { drawing, totalSteps } = this.data;
     const endStep = this._patternEndStep != null
@@ -1320,7 +1341,7 @@ Page({
     this._recMaxDurSec = Math.max(60, Math.min(7200, Math.ceil(est * 4) + 10));
     this._recDone = false;
     this._recErr = null;
-    this._recSpeed = this.data.speed;   // 录制期间固定速度（页面没有速度入口，锁住防意外）
+    this._recSpeed = this.data.speed;   // 录制期间固定速度（录制中改倍速只影响可见播放，不影响正在录的视频）
     this._recLastTick = Date.now();     // 上次推进模拟的墙钟时间戳（按真实时间推进进度）
 
     // 场景绘制目标 = 【可见 2D 画布】（播放一直在用它、真机证明可靠）。2D 画布常驻可见、

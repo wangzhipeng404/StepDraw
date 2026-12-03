@@ -3,7 +3,8 @@
    - 去掉 5 行工具栏，画布区占满剩余高度（flex:1）
    - 底部一条紧凑播放控制条 .play-bar（含 safe-area 下边距）
    - 步骤提示移到左下角（避开右下角 FAB）
-   - 画布尺寸自适应：.canvas-stack 的宽高由 JS 测量容器后写入 canvasSize */
+   - 画布铺满剩余空间（宽=屏宽、高=容器高，矩形，整块可手绘）；
+     图案限制在"以屏幕宽为边长的正方形"内居中（getTransform 负责） */
 .detail {
   display: flex;
   flex-direction: column;
@@ -25,11 +26,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20rpx;
+  /* 画布以屏幕宽为边长铺满（同 web 整块绘制），去掉卡片 margin/padding */
   background: #fff;
-  margin: 20rpx;
-  border-radius: 16rpx;
-  box-shadow: 0 4rpx 16rpx rgba(0, 0, 0, 0.08);
   position: relative;
   overflow: hidden;
 }

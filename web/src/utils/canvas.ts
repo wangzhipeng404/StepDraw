@@ -542,14 +542,21 @@ function createCacheCanvas(size: { cssW: number; cssH: number; dpr: number }): C
   return off;
 }
 
+// 图案变换：限制在"以画布宽度为边长的正方形"内（正方形高 = min(宽, 高)，竖屏即屏宽），
+// 居中放在画布中心；正方形之外的上下留白可自由绘制。
+// 与小程序/抖音详情页 getTransform 同口径（那里正方形占满、这里按 0.8 留 10% 边距，
+// 两端各自内部一致）。画布本身填满容器（矩形），手绘区域不受此限制。
 function getTransform(size: { cssW: number; cssH: number }, drawing: Drawing): { scale: number; offsetX: number; offsetY: number } {
   const { viewBox } = drawing;
   const { cssW: width, cssH: height } = size;
+  const square = Math.min(width, height) * 0.8;
   const patternWidth = viewBox[2] - viewBox[0];
   const patternHeight = viewBox[3] - viewBox[1];
-  const scale = Math.min(width / patternWidth, height / patternHeight) * 0.8; // 留 10% 边距
-  const offsetX = (width - patternWidth * scale) / 2 - viewBox[0] * scale;
-  const offsetY = (height - patternHeight * scale) / 2 - viewBox[1] * scale;
+  const scale = Math.min(square / patternWidth, square / patternHeight);
+  const squareLeft = (width - square) / 2;
+  const squareTop = (height - square) / 2;
+  const offsetX = squareLeft + (square - patternWidth * scale) / 2 - viewBox[0] * scale;
+  const offsetY = squareTop + (square - patternHeight * scale) / 2 - viewBox[1] * scale;
   return { scale, offsetX, offsetY };
 }
 export { getTransform };

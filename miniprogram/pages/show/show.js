@@ -36,16 +36,21 @@ Page({
     currentStep: 0,
     progress: 0,
     playing: false,
-    speed: 0.8,
+    speed: 1,
     totalSteps: 0,
     globalProgress: 0,
-    canvasSize: 0,
+    canvasW: 0,
+    canvasH: 0,
     // 轮廓默认隐藏，双击画布切换显示
     showOutline: false,
     // 用户是否画过（放映回放模式下决定是否在图案播完后接用户内容回放）
     hasUserStrokes: false,
     // 用户内容回放阶段的提示文案（非空时覆盖右下角步骤提示）
-    phaseText: ''
+    phaseText: '',
+    // 右下角录制按钮显隐：长按画布后出现（不再长按直接录制），点按钮才开始
+    showRecordBtn: false,
+    // 录制中（右下角录制按钮的录制态：变红 + 显示停止方块）
+    recording: false
   },
 
   // 单层画布：只播放图案，没有用户绘制，不需要三层
@@ -69,7 +74,7 @@ Page({
   // （不提前露出未播步骤）；长按卡片进入 = null，无上限
   _patternEndStep: null,
 
-  // ========== 隐藏彩蛋：长按画布 -> 询问 -> 把这段播放存成视频 ==========
+  // ========== 录制：长按画布唤出右下角按钮 -> 点按钮 -> 询问 -> 把这段播放存成视频 ==========
   // 架构（与可见播放完全解耦）：录制是一个自包含的"从头模拟渲染 + 逐帧捕获"循环。
   //   场景画在【离屏 WebGL 画布】上（离屏 canvas 能稳定拿到 webgl 上下文；页面内 <canvas>
   //   节点拿不到 —— 之前误报"设备不支持"的根因），渲染进度用独立的 _rec 模拟状态从 0 推进。
@@ -80,7 +85,7 @@ Page({
   _recordMirror: null,    // 录制画布 {canvas(离屏WebGL), gl, prog, tex, ctx(2D场景), width, height}
   _recording: false,      // start 成功后为 true；请求 stop 时立刻置 false（兼作防重复 stop 的闸）
   _recordStarting: false, // start() 的 await 窗口内为 true，防二次进入
-  _recordDiscard: false,  // 长按 = 取消，stop 回来后丢弃不存相册
+  _recordDiscard: false,  // 点按钮取消 = true，stop 回来后丢弃不存相册
   _rec: null,             // 录制渲染模拟状态 {phase, step, progress, stepLengths, endStep, ui, uIndex, uProgress, uLens}
   _recMaxDurSec: 600,     // 录制器兜底时长上界（秒），同时用作渲染循环的超时保护
   _recDone: false,        // 渲染循环已到达终点（定格收尾用）
@@ -117,16 +122,13 @@ Page({
       this.loadDrawing(drawingId);
     }
 
-    // 获取屏幕尺寸，计算 Canvas 大小（正方形）
+    // 画布铺满剩余空间（宽=屏宽、高=窗口高，整块可看/可点），图案限制在
+    // "以屏幕宽为边长的正方形"内居中（见 getTransform）——与详情页同一口径，
+    // 保证放映回放时用户笔画/填充（按画布像素坐标存储）严格对齐、能正常播放。
     const systemInfo = wx.getSystemInfoSync();
-    const rpxToPx = systemInfo.windowWidth / 750;
-
-    // 容器 margin: 20rpx + padding: 20rpx，每边 40rpx，两边 80rpx
-    const containerMargin = 80 * rpxToPx;
-    const canvasSize = systemInfo.windowWidth - containerMargin;
-
     this.setData({
-      canvasSize
+      canvasW: Math.max(80, Math.floor(systemInfo.windowWidth)),
+      canvasH: Math.max(80, Math.floor(systemInfo.windowHeight))
     });
   },
 
@@ -196,17 +198,23 @@ Page({
     this.startPlay();
   },
 
-  // 获取画布变换矩阵（viewBox -> 画布 CSS 像素）
+  // 获取画布变换矩阵（viewBox -> 画布 CSS 像素）。
+  // 图案限制在"以屏幕宽为边长的正方形"内：正方形边长 = min(画布宽, 画布高)
+  // （竖屏即屏幕宽），居中放在画布中心 —— 正方形之外的上下留白不影响图案。
+  // 与详情页同一公式，两页图案与用户内容位置严格一致。
   getTransform() {
     const width = this.canvasWidth;
     const height = this.canvasHeight;
     const { viewBox } = this.data.drawing;
 
+    const square = Math.min(width, height);
     const patternWidth = viewBox[2] - viewBox[0];
     const patternHeight = viewBox[3] - viewBox[1];
-    const scale = Math.min(width / patternWidth, height / patternHeight);
-    const offsetX = (width - patternWidth * scale) / 2 - viewBox[0] * scale;
-    const offsetY = (height - patternHeight * scale) / 2 - viewBox[1] * scale;
+    const scale = Math.min(square / patternWidth, square / patternHeight);
+    const squareLeft = (width - square) / 2;
+    const squareTop = (height - square) / 2;
+    const offsetX = squareLeft + (square - patternWidth * scale) / 2 - viewBox[0] * scale;
+    const offsetY = squareTop + (square - patternHeight * scale) / 2 - viewBox[1] * scale;
     return { scale, offsetX, offsetY };
   },
 
@@ -539,7 +547,7 @@ Page({
     // 注意用页面方法 this.getStrokeLength(points)（参数是点列）；
     // 模块级 getStrokeLength(stroke) 参数是笔画对象，别混用。填充没有长度，记 0。
     const lens = actions.map(a => a.kind === 'stroke' ? this.getStrokeLength(a.stroke.points || []) : 0);
-    const pixelsPerInterval = (100 / speed) * (50 / 1000);
+    const pixelsPerInterval = (100 * speed) * (50 / 1000);
 
     this.playTimer = setInterval(() => {
       // 连续多条填充在同一帧内直接出现（填充无动画，不占时长）
@@ -589,7 +597,7 @@ Page({
     // 基础速度：每秒绘制 100 像素
     const basePixelsPerSecond = 100;
     const interval = 50; // 50ms 间隔
-    const pixelsPerInterval = (basePixelsPerSecond / speed) * (interval / 1000);
+    const pixelsPerInterval = (basePixelsPerSecond * speed) * (interval / 1000);
 
     this.playTimer = setInterval(() => {
       const { currentStep, progress } = this.data;
@@ -668,20 +676,34 @@ Page({
     };
   },
 
-  // ========== 隐藏彩蛋：长按画布 -> 询问 -> 把这段播放存成视频 ==========
-  // 确认后走 startRecording：离屏自包含渲染循环，录完存相册。与可见播放互不影响。
-  // 录制中再长按 = 取消（丢弃不存）。
-  async onCanvasLongPress() {
-    // 录制中再长按 = 取消（丢弃不存）
-    if (this._recording && this._recorder) {
+  // 倍速切换：左下角悬浮按钮点击，按档位轮询。播放/用户回放的定时器启动时读取 speed，
+  // 所以"正在播放时切换"需要重启定时器才生效（同详情页 onToggleLoop 的处理）；
+  // 暂停时只改 data，下次播放按新速度。录制进行中的速度在 startRecording 里已锁住（_recSpeed），
+  // 切速度不影响正在录的视频。
+  SPEEDS: [0.5, 0.75, 1, 1.25, 1.5, 2, 4],
+  onSpeedTap() {
+    const speeds = this.SPEEDS;
+    const idx = speeds.indexOf(this.data.speed);
+    const next = speeds[(idx + 1) % speeds.length];
+    this.setData({ speed: next });
+    wx.showToast({ title: next + 'x', icon: 'none', duration: 800 });
+    if (this.data.playing) {
+      if (this.playTimer) { clearInterval(this.playTimer); this.playTimer = null; }
+      if (this._phase === 'user') this.startUserPlayback(false);
+      else this.startPlay();
+    }
+  },
+
+  // ========== 录制：右下角悬浮按钮（长按画布唤出，点按钮才开始） ==========
+  // 长按不再直接开始录制：只把录制按钮显示出来（右下角），用户点它才走下面的
+  // startRecording 全流程（确认弹窗 -> 离屏渲染循环 -> 存相册）。录制中再点 = 取消。
+  async onRecordTap() {
+    // 录制中/启动中再点 = 取消（丢弃不存）
+    if (this._recording || this._recordStarting) {
       this._stopRecording(true);
       return;
     }
-    // 正在启动/没有图案/画布未就绪：忽略
-    if (!this.data.drawing || !this.canvasesReady || this._recordStarting) {
-      return;
-    }
-    // 环境能力检查：createMediaRecorder + 离屏 canvas，缺一不可
+    if (!this.data.drawing || !this.canvasesReady) return;
     if (typeof wx.createMediaRecorder !== 'function' || !wx.createOffscreenCanvas) {
       wx.showModal({
         title: '提示',
@@ -698,7 +720,6 @@ Page({
       result = { ok: false, reason: '创建录制画布异常：' + (e && e.message || e) };
     }
     if (!result.ok) {
-      // 如实上报具体原因（不要笼统说"设备不支持"——设备通常支持，多为建上下文失败）
       console.warn('[record] 录制画布创建失败：' + result.reason);
       wx.showModal({
         title: '提示',
@@ -708,7 +729,6 @@ Page({
       return;
     }
     const mirror = result.mirror;
-
     wx.showModal({
       title: '保存视频',
       content: '是否把这段播放保存为视频到相册？（约 ' + this.estimatePlaybackDuration() + ' 秒）',
@@ -724,10 +744,20 @@ Page({
     });
   },
 
-  // 页面下拉 = 重新播放（从头开始：图案 + 用户作品）。隐藏彩蛋已挪到长按画布。
+  // 长按画布：唤出右下角录制按钮（不再直接开始录制）。
+  // 录制按钮常显后长按可再次触发（无操作不改变显隐）；录制中长按 = 取消（同点按钮）。
+  onCanvasLongPress() {
+    if (this._recording || this._recordStarting) {
+      this._stopRecording(true);
+      return;
+    }
+    this.setData({ showRecordBtn: true });
+  },
+
+  // 页面下拉 = 重新播放（从头开始：图案 + 用户作品）。录制走右下角悬浮按钮（长按画布唤出）。
   onPullDownRefresh() {
     wx.stopPullDownRefresh();
-    // 录制中：重播会和录制抢场景画布，忽略（取消请长按画布）
+    // 录制中：重播会和录制抢场景画布，忽略（取消请点右下角按钮）
     if (this._recording || this._recordStarting) return;
     if (!this.data.drawing || !this.canvasesReady) {
       return;
@@ -1069,7 +1099,7 @@ Page({
     });
   },
 
-  // 推进渲染模拟：进度按【真实墙钟时间】推进（与可见播放同款速度 100px/s ÷ speed），
+  // 推进渲染模拟：进度按【真实墙钟时间】推进（与可见播放同款速度 100px/s × speed），
   // 而不是按"每帧固定增量"——帧率掉下去（比如复杂图案）也不会让视频变慢/变短，
   // 录出的播放节奏和页面一致、总时长 = 总像素 ÷ 速度（与估算一致）。
   // 推进过程中把"完成的部分"烙进增量层，_renderRecordFrame 只做三层合成。
@@ -1079,8 +1109,8 @@ Page({
     const now = Date.now();
     const dt = Math.min((now - this._recLastTick) / 1000, 1); // 夹一下，防切后台回来跳一大截
     this._recLastTick = now;
-    // 速度与可见播放同公式：100/speed px/s（speed=0.5 即 200px/s），估算时长同口径
-    const px = (100 / this._recSpeed) * dt;
+    // 速度与可见播放同公式：100*speed px/s（speed=0.5 即 50px/s），估算时长同口径
+    const px = (100 * this._recSpeed) * dt;
 
     if (sim.phase === 'pattern') {
       sim.stepPx += px;
@@ -1194,7 +1224,7 @@ Page({
       // 模拟进度基准对齐到循环真正开始的时刻（startRecording 里隔过 createMediaRecorder+start 的 await）
       this._recLastTick = last;
       while (true) {
-        if (cancelled()) return; // 长按取消：_stopRecording 已收尾
+        if (cancelled()) return; // 点按钮取消：_stopRecording 已收尾
         // 安全网：整个循环墙钟超兜底上界就强制结束（正常由渲染播完先 break，这里只兜底）
         if (Date.now() - loopStart > (this._recMaxDurSec || 600) * 1000) {
           console.warn('[record] 循环超时，强制结束（可能录制不完整）');
@@ -1290,7 +1320,7 @@ Page({
     for (const a of this.userActions) {
       if (a.kind === 'stroke') px += this.getStrokeLength(a.stroke.points || []);
     }
-    return Math.max(1, Math.round(px / (100 / speed)));
+    return Math.max(1, Math.round(px / (100 * speed)));
   },
 
   // 从头模拟渲染并录制。与可见播放解耦：可见页自己照常播，这里用独立的 _rec 状态从 0 渲染，
@@ -1300,7 +1330,7 @@ Page({
     this._recordStarting = true;
     this._recordMirror = mirror;
 
-    // 构建渲染模拟状态：与可见播放同款速度（100px/s ÷ speed），但独立推进。
+    // 构建渲染模拟状态：与可见播放同款速度（100px/s × speed），但独立推进。
     // 进度按"真实墙钟时间"推进（见 _renderTick），帧率掉下去也不会让视频变慢/变短。
     const { drawing, totalSteps } = this.data;
     const endStep = this._patternEndStep != null
@@ -1390,13 +1420,14 @@ Page({
     this._recorder = recorder;
     this._recording = true;
     this._recordStarting = false;
+    this.setData({ recording: true }); // 右下角按钮切录制态（红色 + 停止方块）
 
     // 渲染循环跑自己的节奏（20fps）；可见播放已暂停（共用场景画布），录完自动恢复
     this.renderRecordLoop();
-    wx.showToast({ title: '正在录制视频，长按画布可取消', icon: 'none', duration: 2000 });
+    wx.showToast({ title: '正在录制视频，点右下角按钮可取消', icon: 'none', duration: 2000 });
   },
 
-  // 停止录制并收尾（正常结束 / 长按取消 / 异常 共用）。异步：等 stop 出结果再释放资源。
+  // 停止录制并收尾（正常结束 / 点按钮取消 / 异常 共用）。异步：等 stop 出结果再释放资源。
   // 出错或取消则丢弃不存；正常则存相册。
   async _stopRecording(discard) {
     if (!this._recording && !this._recorder) return;
@@ -1408,6 +1439,7 @@ Page({
     this._rec = null;
     this._recErr = null;
     this._recordDiscard = shouldDiscard;
+    this.setData({ recording: false }); // 右下角按钮恢复常态
     // 低版本兼容：<2.16.1 的 stop 不返回 Promise（文档给了 on('stop') 兼容写法），两种都兜住；
     // 结果路径字段以官方文档的 tempFilePath 为准
     const done = new Promise((resolve) => {
@@ -1502,7 +1534,7 @@ Page({
 
   // 画布点击：单击 停止/启动播放，双击 显示/隐藏轮廓
   onCanvasTap() {
-    // 录制中点画布：不响应（播放与录制共用一张场景画布，避免互踩）；取消走长按
+    // 录制中点画布：不响应（播放与录制共用一张场景画布，避免互踩）；取消走右下角按钮
     if (this._recording || this._recordStarting) return;
     if (this._tapTimer) {
       // 双击：取消单击逻辑，切换轮廓显隐

@@ -145,7 +145,7 @@ class ColorPickerView @JvmOverloads constructor(
                 val c = PRESETS[i]
                 r.addView(View(context).apply {
                     layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).also {
-                        it.marginStart = dp(4); it.rightMargin = dp(4); it.marginTop = dp(4); it.marginBottom = dp(4)
+                        it.leftMargin = dp(4); it.rightMargin = dp(4); it.topMargin = dp(4); it.bottomMargin = dp(4)
                     }
                     background = roundRect(Color.parseColor(c), dp(14)) // 圆
                     isClickable = true
@@ -265,10 +265,6 @@ private class SVPanel(context: Context) : View(context) {
     var satPct = 100f
     var valPct = 100f
 
-    private var bg: Bitmap? = null
-    private var bgW = 0
-    private var bgH = 0
-    private var lastHueColor = -1
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect = RectF()
     private val hvPaint = Paint(Paint.ANTI_ALIAS_FLAG) // 横向 白→色相纯色

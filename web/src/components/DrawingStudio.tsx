@@ -972,9 +972,13 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
       const h = cv ? cv.clientHeight : 600;
       const [vx0, vy0, vx1, vy1] = drawing.viewBox;
       const vw = vx1 - vx0, vh = vy1 - vy0;
-      const scale = Math.min(w / vw, h / vh) * 0.8; // 与 getTransform 一致（留 10% 边距）
-      const offsetX = (w - vw * scale) / 2 - vx0 * scale;
-      const offsetY = (h - vh * scale) / 2 - vy0 * scale;
+      // 与 getTransform 一致：图案限制在"以宽度为边长的正方形"内（×0.8 留 10% 边距）
+      const square = Math.min(w, h) * 0.8;
+      const scale = Math.min(square / vw, square / vh);
+      const squareLeft = (w - square) / 2;
+      const squareTop = (h - square) / 2;
+      const offsetX = squareLeft + (square - vw * scale) / 2 - vx0 * scale;
+      const offsetY = squareTop + (square - vh * scale) / 2 - vy0 * scale;
 
       const strokes = strokesInStack.map(a => ({
         width: Math.round((a.stroke.width / scale) * 100) / 100,
