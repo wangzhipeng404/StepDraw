@@ -3,15 +3,16 @@
 """
 将 cocomaterial_svg/<tag>/ 下的 SVG 转成本项目结构。
 
-★ 本版修复（相对旧版）：
+★ 本版修复：
+0. ★ PIL 坐标类型：所有传入 ImageDraw 的坐标统一转为 (x, y) 元组，
+   杜绝 ValueError: incorrect coordinate type（list-of-lists 不被接受）。
 1. 图层顺序：严格按 SVG 文档顺序（paint order）绘制，删除"隐式/显式 + 先彩后黑"重排。
-   （旧版把无 fill 属性的黑色线稿当"隐式填充"先画，被鹿身体/斑点盖住 → 小鹿毁掉。）
-2. 复合路径：一条原始 path 的所有 subpath 保留为 contours + fillRule，不再拆成独立实心多边形。
+2. 复合路径：一条原始 path 的所有 subpath 保留为 contours + fillRule，
    缩略图用 winding-number（nonzero）/ 奇偶（evenodd）光栅化，洞正确。
 3. transform：取未变换 segment + 手动乘一次矩阵，杜绝双重变换。
-4. 不再把白色/近白填充当背景丢弃（鱼眼高光保留）。
+4. 不再把白色/近白填充当背景丢弃。
 5. 采样包含 Move 起点、Close 闭合边。
-6. 填充水平切片默认关闭；开启时仅对"单 contour 且扫描线干净"的填充切，否则整块保留。
+6. 填充水平切片默认关闭；开启时仅对"单 contour 且扫描线干净"的填充切。
 7. JSON 兼容：stroke 对象除 points 外新增 contours / fillRule；points 为桥接(keyhole)合并单环。
 """
 import json
@@ -30,8 +31,8 @@ except Exception:
     np = None
 
 # ==================== 配置 ====================
-SRC_ROOT = r"C:\Users\epro\Downloads\hiroshima\cocomaterial_test"
-OUT_ROOT = r"C:\Users\epro\Downloads\hiroshima\cocomaterial_out"
+SRC_ROOT = r"C:\Users\epro\Downloads\hiroshima\cocomaterial_svg"
+OUT_ROOT = r"C:\Users\epro\Downloads\hiroshima\cocomaterial"
 OVERWRITE = True
 
 TARGET_SIZE = 256
@@ -63,6 +64,11 @@ SHAPE_TAGS = {"path", "rect", "circle", "ellipse", "line", "polyline", "polygon"
 
 
 # ==================== 几何 ====================
+def as_tuples(ring):
+    """★ PIL 只认元组/扁平序列：统一转 (x, y) 元组列表。"""
+    return [(float(p[0]), float(p[1])) for p in ring]
+
+
 def dist_point_seg(p, a, b):
     x, y = p; x1, y1 = a; x2, y2 = b
     dx, dy = x2 - x1, y2 - y1
@@ -293,7 +299,7 @@ def extract_paths_semantic(svg_path):
             if stroke_color != "none":
                 strokes.append(pts)
 
-        # 文档顺序：先 fill 后 stroke（同元素），元素间保持原顺序
+        # 文档顺序：同元素先 fill 后 stroke；元素间保持原顺序
         if fill_color != "none" and rings:
             raw_items.append({
                 "type": "fill", "color": fill_color, "contours": rings,
@@ -443,13 +449,14 @@ def keyhole_merge(contours):
 # ==================== 缩略图（精确带洞渲染） ====================
 def fill_mask(rings, rule, size):
     W, H = size
+    tup_rings = [as_tuples(r) for r in rings if len(r) >= 3]
+    if not tup_rings:
+        return None
     if np is not None:
         acc = np.zeros((H, W), np.int32)
-        for r in rings:
-            if len(r) < 3:
-                continue
+        for r in tup_rings:
             m = Image.new("L", (W, H), 0)
-            ImageDraw.Draw(m).polygon(r, fill=1)
+            ImageDraw.Draw(m).polygon(r, fill=1)          # ★ 元组坐标
             a = np.asarray(m, np.int32)
             if rule == "evenodd":
                 acc += a
@@ -459,11 +466,9 @@ def fill_mask(rings, rule, size):
         return Image.fromarray((mask * 255).astype(np.uint8), "L")
     # 无 numpy 兜底：奇偶 XOR（对常见反向绕洞等价）
     acc = Image.new("1", (W, H), 0)
-    for r in rings:
-        if len(r) < 3:
-            continue
+    for r in tup_rings:
         m = Image.new("1", (W, H), 0)
-        ImageDraw.Draw(m).polygon(r, fill=1)
+        ImageDraw.Draw(m).polygon(r, fill=1)              # ★ 元组坐标
         acc = ImageChops.logical_xor(acc, m)
     return acc.convert("L")
 
@@ -479,15 +484,14 @@ def draw_thumbnail(steps, out_png):
             lc = s.get("color", "none")
             if fc and fc != "none":
                 rings = s.get("contours") or [s.get("points", [])]
-                rings = [r for r in rings if len(r) >= 3]
-                if rings:
-                    mask = fill_mask(rings, s.get("fillRule", "nonzero"), size)
+                mask = fill_mask(rings, s.get("fillRule", "nonzero"), size)
+                if mask is not None:
                     img.paste(Image.new("RGBA", size, hex_to_rgba(fc)), (0, 0), mask)
             if lc and lc != "none":
                 pts = s.get("points", [])
                 if len(pts) >= 2:
                     w = max(1, int(round(s.get("width", STROKE_WIDTH))))
-                    draw.line([tuple(p) for p in pts], fill=lc, width=w, joint="curve")
+                    draw.line(as_tuples(pts), fill=lc, width=w, joint="curve")  # ★ 元组坐标
     img.save(out_png, "PNG", optimize=True)
 
 
