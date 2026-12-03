@@ -81,10 +81,18 @@
 }
 
 /* ========== 左下角倍速悬浮按钮 ========== */
-.speed-fab {
+/* 左下角悬浮按钮行：倍速 + 填色，flex 并排（固定定位到左下角，内部自动排布） */
+.fab-row {
   position: fixed;
   left: 32rpx;
   bottom: calc(48rpx + env(safe-area-inset-bottom));
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+  z-index: 100;
+}
+
+.speed-fab {
   min-width: 96rpx;
   height: 72rpx;
   padding: 0 24rpx;
@@ -94,7 +102,6 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 100;
   box-sizing: border-box;
 }
 
@@ -107,6 +114,29 @@
   font-weight: 700;
   color: #111;
   font-variant-numeric: tabular-nums;
+}
+
+/* 填色开关悬浮按钮（倍速右侧） */
+.fill-fab {
+  width: 72rpx;
+  height: 72rpx;
+  border-radius: 36rpx;
+  background: #fff;
+  box-shadow: 0 8rpx 24rpx rgba(0, 0, 0, 0.18);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+}
+
+.fill-fab-icon {
+  width: 44rpx;
+  height: 44rpx;
+}
+
+/* 开启态：浅紫底，桶图标用高亮版 */
+.fill-fab.active {
+  background: #f1e6ff;
 }
 
 /* ========== 右下角录制/发布悬浮按钮（open-type="uploadDouyinVideo"） ========== */

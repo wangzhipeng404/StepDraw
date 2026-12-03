@@ -526,6 +526,9 @@ export interface RenderLayersArgs {
   currentStep: number;
   stepProgress: number;
   showOutline: boolean;
+  // 是否播放填色步骤（涂色本数据里的封闭多边形）。只控制"渲染"：填色步骤时长本就记 0，
+  // 关掉时它们被瞬间跳过且整块不画；开着时按多边形整块填色（到达即出现）。
+  playFills: boolean;
   userActions: UserAction[];
   currentStroke: UserStroke | null;
   /** 当前笔画的生长进度 0~1（回放时 <1 按弧长截断生长；默认 1 = 完整一笔） */
@@ -565,7 +568,8 @@ export { getTransform };
 function rebuildDoneCache(
   state: LayerState,
   drawing: Drawing,
-  currentStep: number
+  currentStep: number,
+  playFills: boolean
 ): void {
   const { scale, offsetX, offsetY } = getTransform(state.size, drawing);
   const cache = createCacheCanvas(state.size);
@@ -582,8 +586,11 @@ function rebuildDoneCache(
     const step = drawing.steps[i];
     if (step) {
       for (const stroke of step.strokes) {
-        if (isPatternFillStroke(stroke)) renderPatternFillStroke(ctx, stroke);
-        else renderStroke(ctx, stroke, 1, '#000', false);
+        if (isPatternFillStroke(stroke)) {
+          if (playFills) renderPatternFillStroke(ctx, stroke);
+          continue;
+        }
+        renderStroke(ctx, stroke, 1, '#000', false);
       }
     }
   }
@@ -594,7 +601,8 @@ function rebuildDoneCache(
 function rebuildOutlineCache(
   state: LayerState,
   drawing: Drawing,
-  showOutline: boolean
+  showOutline: boolean,
+  playFills: boolean
 ): void {
   if (!showOutline) {
     state.outlineCache = null;
@@ -614,8 +622,12 @@ function rebuildOutlineCache(
   ctx.globalAlpha = 0.15;
   for (const step of drawing.steps) {
     for (const stroke of step.strokes) {
-      if (isPatternFillStroke(stroke)) renderPatternFillStroke(ctx, stroke);
-      else renderStroke(ctx, stroke, 1, '#333', false);
+      if (isPatternFillStroke(stroke)) {
+        // 填色步骤的引导形态 = 淡色块（playFills 关时不显示填充内容，整步不画）
+        if (playFills) renderPatternFillStroke(ctx, stroke);
+        continue;
+      }
+      renderStroke(ctx, stroke, 1, '#333', false);
     }
   }
   state.outlineCache = cache;
@@ -1375,7 +1387,8 @@ function renderCurrentStep(
   size: { cssW: number; cssH: number },
   drawing: Drawing,
   currentStep: number,
-  stepProgress: number
+  stepProgress: number,
+  playFills: boolean
 ): void {
   const currentStepData = drawing.steps[currentStep];
   if (!currentStepData || currentStepData.strokes.length === 0) return;
@@ -1388,8 +1401,11 @@ function renderCurrentStep(
 
   if (stepProgress >= 1) {
     for (const stroke of strokes) {
-      if (isPatternFillStroke(stroke)) renderPatternFillStroke(ctx, stroke);
-      else renderStroke(ctx, stroke, 1, '#000', false);
+      if (isPatternFillStroke(stroke)) {
+        if (playFills) renderPatternFillStroke(ctx, stroke);
+        continue;
+      }
+      renderStroke(ctx, stroke, 1, '#000', false);
     }
   } else {
     // 基于笔画总长度做进度映射
@@ -1409,13 +1425,19 @@ function renderCurrentStep(
 
       for (let i = 0; i < completedStrokes; i++) {
         const s = strokes[i];
-        if (isPatternFillStroke(s)) renderPatternFillStroke(ctx, s);
-        else renderStroke(ctx, s, 1, '#000', false);
+        if (isPatternFillStroke(s)) {
+          if (playFills) renderPatternFillStroke(ctx, s);
+          continue;
+        }
+        renderStroke(ctx, s, 1, '#000', false);
       }
       if (completedStrokes < strokes.length) {
         const current = strokes[completedStrokes];
-        if (isPatternFillStroke(current)) renderPatternFillStroke(ctx, current);
-        else renderStroke(ctx, current, currentStrokeProgress, PLAY_STROKE_COLOR, true);
+        if (isPatternFillStroke(current)) {
+          if (playFills) renderPatternFillStroke(ctx, current);
+        } else {
+          renderStroke(ctx, current, currentStrokeProgress, PLAY_STROKE_COLOR, true);
+        }
       }
     } else {
       const targetLength = stepProgress * totalLength;
@@ -1437,15 +1459,18 @@ function renderCurrentStep(
 
       for (let i = 0; i < completedStrokes; i++) {
         const s = strokes[i];
-        if (isPatternFillStroke(s)) renderPatternFillStroke(ctx, s);
-        else renderStroke(ctx, s, 1, '#000', false);
+        if (isPatternFillStroke(s)) {
+          if (playFills) renderPatternFillStroke(ctx, s);
+          continue;
+        }
+        renderStroke(ctx, s, 1, '#000', false);
       }
       if (completedStrokes < strokes.length) {
         const current = strokes[completedStrokes];
         if (isPatternFillStroke(current)) {
           // 零长度笔画位于弧长位置 accumulatedLength：进度位置到达/越过它才出现
           // （避免"后面的线还没长到，填充却先冒出来"）
-          if (targetLength >= accumulatedLength) renderPatternFillStroke(ctx, current);
+          if (targetLength >= accumulatedLength && playFills) renderPatternFillStroke(ctx, current);
         } else {
           renderStroke(ctx, current, currentStrokeProgress, PLAY_STROKE_COLOR, true);
         }
@@ -1469,7 +1494,7 @@ export function renderLayers(
   state: LayerState | null,
   args: RenderLayersArgs
 ): LayerState | null {
-  const { drawing, currentStep, stepProgress, showOutline, userActions, currentStroke, currentStrokeProgress } = args;
+  const { drawing, currentStep, stepProgress, showOutline, playFills, userActions, currentStroke, currentStrokeProgress } = args;
   if (!outlineCanvas || !historyCanvas || !brushCanvas) return state;
 
   const dpr = window.devicePixelRatio || 1;
@@ -1515,15 +1540,16 @@ export function renderLayers(
   ctx.clearRect(0, 0, targetWidth, targetHeight);
 
   const sizeKey = `${displayWidth}x${displayHeight}@${dpr}`;
-  const outlineKey = `${sizeKey}|${showOutline ? 1 : 0}`;
-  const doneKey = `${sizeKey}|${currentStep}`;
+  // 填色开关改变"哪些填色块可见"，outline/done 缓存都要随之重建，故纳入 key
+  const outlineKey = `${sizeKey}|${showOutline ? 1 : 0}|${playFills ? 1 : 0}`;
+  const doneKey = `${sizeKey}|${currentStep}|${playFills ? 1 : 0}`;
 
   if (state.outlineKey !== outlineKey) {
-    rebuildOutlineCache(state, drawing, showOutline);
+    rebuildOutlineCache(state, drawing, showOutline, playFills);
     state.outlineKey = outlineKey;
   }
   if (state.doneKey !== doneKey) {
-    rebuildDoneCache(state, drawing, currentStep);
+    rebuildDoneCache(state, drawing, currentStep, playFills);
     state.doneKey = doneKey;
   }
 
@@ -1602,7 +1628,7 @@ export function renderLayers(
   }
 
   // 当前步骤的动画部分（在视图变换之上再叠加 viewBox 变换）
-  renderCurrentStep(ctx, state.size, drawing, currentStep, stepProgress);
+  renderCurrentStep(ctx, state.size, drawing, currentStep, stepProgress, playFills);
 
   // ---- history 层：用户手绘笔画走离屏缓存，叠加视图变换 ----
   historyCtx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1632,7 +1658,8 @@ export function exportLayersToDataURL(
   state: LayerState | null,
   drawing: Drawing,
   currentStep: number,
-  stepProgress: number
+  stepProgress: number,
+  playFills: boolean
 ): string | null {
   if (!state) return null;
   const { cssW, cssH, dpr } = state.size;
@@ -1656,9 +1683,10 @@ export function exportLayersToDataURL(
   // 用户手绘笔画在图案之上
   if (state.strokeCache) ctx.drawImage(state.strokeCache, 0, 0);
 
-  // 当前步骤动画部分（viewBox 变换，dpr 缩放）
+  // 当前步骤动画部分（viewBox 变换，dpr 缩放）。doneCache/outlineCache 已含当前 playFills，
+  // 这里只为"当前步动画"传入 playFills，保证导出与屏幕所见一致。
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  renderCurrentStep(ctx, state.size, drawing, currentStep, stepProgress);
+  renderCurrentStep(ctx, state.size, drawing, currentStep, stepProgress, playFills);
 
   return out.toDataURL('image/png');
 }

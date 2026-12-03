@@ -36,6 +36,8 @@ import refreshIcon from '../assets/refresh.png';
 import resetIcon from '../assets/reset.png';
 import outlineIcon from '../assets/cat-solid.png';
 import outlineIconActive from '../assets/cat-solid-active.png';
+import fillIcon from '../assets/bucket.png';
+import fillIconActive from '../assets/bucket_active.png';
 import undoIcon from '../assets/undo.png';
 import clearIcon from '../assets/clear.png';
 import saveIcon from '../assets/save.png';
@@ -248,6 +250,7 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
             currentStep: state.currentStep,
             stepProgress: state.progress,
             showOutline: state.showOutline,
+            playFills: state.playFills,
             userActions,
             currentStroke: currentStrokeRef.current,
             view: viewRef.current
@@ -262,7 +265,7 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
     };
     animationId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(animationId);
-  }, [drawing, state.currentStep, state.progress, state.showOutline, userActions, compositeForRecord, drawLassoPreview]);
+  }, [drawing, state.currentStep, state.progress, state.showOutline, state.playFills, userActions, compositeForRecord, drawLassoPreview]);
 
   // 回放循环：与正常播放同速度（100px/s × speed）逐帧推进，独立驱动画布。
   useEffect(() => {
@@ -354,6 +357,7 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
         currentStep,
         stepProgress,
         showOutline: false,
+        playFills: state.playFills,
         userActions: revealed,
         currentStroke,
         currentStrokeProgress,
@@ -369,7 +373,7 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
     sim.last = performance.now();
     animationId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(animationId);
-  }, [replaying, drawing, state.speed, compositeForRecord]);
+  }, [replaying, drawing, state.speed, state.playFills, compositeForRecord]);
 
   // 开始回放：从头构建模拟状态（图案从第 0 步，用户内容从第 0 条）
   const startReplay = useCallback(() => {
@@ -950,7 +954,7 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
   // 保存图片
   const handleExport = useCallback(() => {
     try {
-      const dataUrl = exportToDataURL(drawing, state.currentStep, state.progress);
+      const dataUrl = exportToDataURL(drawing, state.currentStep, state.progress, state.playFills);
       if (!dataUrl) return;
       const link = document.createElement('a');
       link.download = `${drawing.name || 'drawing'}-${Date.now()}.png`;
@@ -960,7 +964,7 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
       console.error('导出失败:', err);
       alert('导出失败，请重试');
     }
-  }, [exportToDataURL, drawing, state.currentStep, state.progress]);
+  }, [exportToDataURL, drawing, state.currentStep, state.progress, state.playFills]);
 
   // 导出用户绘制路径 JSON（与竖屏详情同逻辑：viewBox 坐标）
   const handleExportJson = useCallback(() => {
@@ -1227,6 +1231,9 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
         <div className="studio-controls">
           <button className={`control-btn outline-btn ${state.showOutline ? 'active' : ''}`} onClick={actions.toggleOutline} title="轮廓">
             <img className="outline-icon" src={state.showOutline ? outlineIconActive : outlineIcon} alt="轮廓" />
+          </button>
+          <button className={`control-btn outline-btn ${state.playFills ? 'active' : ''}`} onClick={actions.togglePlayFills} title={state.playFills ? '填色步骤（开）' : '填色步骤（关）'}>
+            <img className="outline-icon" src={state.playFills ? fillIconActive : fillIcon} alt="填色" />
           </button>
           <button className="control-btn" onClick={actions.prevStep} title="上一步">
             <img className="btn-icon" src={preIcon} alt="上一步" />

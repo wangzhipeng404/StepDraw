@@ -17,9 +17,41 @@ function getStrokeLength(stroke) {
   return length;
 }
 
-// 计算一个步骤的总长度（所有笔画长度之和）
+// 计算一个步骤的总长度（所有笔画播放时长长度之和；填色步骤记 0，不占时长）
 function getStepLength(step) {
-  return step.strokes.reduce((sum, stroke) => sum + getStrokeLength(stroke), 0);
+  return step.strokes.reduce((sum, stroke) => sum + getStrokePlayLength(stroke), 0);
+}
+
+// 填色步骤（涂色本数据）：width===0 且 fill 为具体颜色（"none" 是字符串、不是颜色），
+// points 是封闭多边形（首尾点相同）。播放时按多边形整块填色、不描边，不占播放时长。
+// 判定与 web 端 isPatternFillStroke 一致。
+function isPatternFillStroke(stroke) {
+  if (!stroke) return false;
+  if (stroke.type === 'fill') return true;
+  return stroke.width === 0
+    && typeof stroke.fill === 'string'
+    && stroke.fill !== 'none';
+}
+
+// 一个笔画的播放时长长度：填色步骤记 0（整块出现、不占时长），普通笔画 = 点列弧长。
+function getStrokePlayLength(stroke) {
+  if (isPatternFillStroke(stroke)) return 0;
+  return getStrokeLength(stroke);
+}
+
+// 画一个填色步骤：按 points 多边形填充 fill 色（viewBox 坐标系，调用方已 apply 变换）。
+// 整块填充、不描边（与 web 端 renderPatternFillStroke 一致）。
+function renderPatternFillStroke(ctx, stroke) {
+  const color = stroke.fill || stroke.color;
+  if (!color || color === 'none' || !Array.isArray(stroke.points) || stroke.points.length < 3) return;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(stroke.points[0][0], stroke.points[0][1]);
+  for (let i = 1; i < stroke.points.length; i++) {
+    ctx.lineTo(stroke.points[i][0], stroke.points[i][1]);
+  }
+  ctx.closePath();
+  ctx.fill();
 }
 
 // 一笔一笔 StepDraw - 小程序展示模式页
@@ -43,6 +75,9 @@ Page({
     canvasH: 0,
     // 轮廓默认隐藏，双击画布切换显示
     showOutline: false,
+    // 是否播放填色步骤（涂色本数据里 width:0 的封闭多边形）。默认开启：
+    // 开启时按多边形整块填色；关闭时填色步骤整步跳过（不占时长、不出现）。
+    playFills: true,
     // 用户是否画过（放映回放模式下决定是否在图案播完后接用户内容回放）
     hasUserStrokes: false,
     // 用户内容回放阶段的提示文案（非空时覆盖右下角步骤提示）
@@ -276,14 +311,17 @@ Page({
     const { drawing, currentStep, progress } = this.data;
     const ctx = this.outlineCtx;
 
-    // 失效检查：步骤变化后重建静态缓存
-    if (this.doneCache === null || this._doneStep !== currentStep) {
+    // 失效检查：步骤或填色开关变化后重建静态缓存（填色开关改变"哪些填色块可见"，
+    // doneCache / outlineCache 都要随之重建，故纳入 key）
+    const doneKey = currentStep + (this.data.playFills ? ':f' : '');
+    if (this.doneCache === null || this._doneKey !== doneKey) {
       this.rebuildDoneCache();
-      this._doneStep = currentStep;
+      this._doneKey = doneKey;
     }
-    if (!this._outlineBuilt) {
+    const outlineKey = this.data.playFills ? 'f' : '';
+    if (this._outlineKey !== outlineKey) {
       this.rebuildOutlineCache();
-      this._outlineBuilt = true;
+      this._outlineKey = outlineKey;
     }
 
     ctx.clearRect(0, 0, this.canvasWidth, this.canvasHeight);
@@ -305,27 +343,20 @@ Page({
       ctx.translate(offsetX, offsetY);
       ctx.scale(scale, scale);
 
-      if (progress >= 1) {
-        for (const stroke of strokes) {
-          this.drawStroke(ctx, stroke, 1, '#000', false, scale);
+      // 当前步骤按笔画【长度】映射进度（与 startPlay 同口径 _stepStrokeProgresses）：
+      // 填色步骤记 0、到达即整块出现（drawStroke 内部按 playFills 决定是否真画）；
+      // 纯线条步骤退化为原均分行为（单线条时两者等价）。
+      const progresses = this._stepStrokeProgresses(strokes, progress);
+      for (let i = 0; i < totalStrokes; i++) {
+        const s = strokes[i];
+        const p = progresses[i];
+        if (isPatternFillStroke(s)) {
+          // 填色步骤：进度到达（p>=1）才整块出现；未到不画
+          if (p >= 1) this.drawStroke(ctx, s, 1, '#000', false, scale);
+          continue;
         }
-      } else {
-        const strokesProgress = progress * totalStrokes;
-        const completedStrokes = Math.floor(strokesProgress);
-        const currentStrokeProgress = strokesProgress - completedStrokes;
-
-        // 绘制当前步骤内已完成的笔画
-        for (let i = 0; i < completedStrokes; i++) {
-          this.drawStroke(ctx, strokes[i], 1, '#000', false, scale);
-        }
-
-        // 绘制当前正在动画的笔画
-        if (completedStrokes < totalStrokes) {
-          const currentStroke = strokes[completedStrokes];
-          if (currentStroke) {
-            this.drawStroke(ctx, currentStroke, currentStrokeProgress, config.PLAY_STROKE_COLOR, true, scale);
-          }
-        }
+        if (p <= 0) continue;
+        this.drawStroke(ctx, s, p, p < 1 ? config.PLAY_STROKE_COLOR : '#000', p < 1, scale);
       }
       ctx.restore();
     }
@@ -374,6 +405,13 @@ Page({
   drawStroke(ctx, stroke, progress, color, isCurrent, userScale) {
     const points = stroke.points;
     if (points.length < 2) return;
+
+    // 填色步骤：整块填色、不描边（不随 progress 生长）。playFills 关时整步不画。
+    // 覆盖本方法所有调用点（已完成缓存 / 轮廓底图 / 当前步动画 / 录制路径）。
+    if (isPatternFillStroke(stroke)) {
+      if (this.data.playFills) renderPatternFillStroke(ctx, stroke);
+      return;
+    }
 
     ctx.beginPath();
     ctx.strokeStyle = color;
@@ -435,6 +473,35 @@ Page({
       length += Math.sqrt(dx * dx + dy * dy);
     }
     return length;
+  },
+
+  // 当前步骤内各笔画的进度（0~1 数组），与 startPlay 播放口径一致（按笔画播放时长
+  // 长度映射，填色步骤记 0）。供当前步动画共用，保证"屏幕所见 = 播放进度"严格一致
+  // （同 web 端 getStepStrokesProgress、同详情页 _stepStrokeProgresses）。
+  _stepStrokeProgresses(strokes, stepProgress) {
+    const n = strokes.length;
+    if (stepProgress >= 1) return strokes.map(() => 1);
+    if (stepProgress <= 0) return strokes.map(() => 0);
+
+    const lengths = strokes.map(s => getStrokePlayLength(s));
+    const totalLength = lengths.reduce((a, b) => a + b, 0);
+    if (totalLength === 0) {
+      // 零长度步骤（纯填色）：按数量均分
+      const sp = stepProgress * n;
+      return strokes.map((_, i) => Math.max(0, Math.min(1, sp - i)));
+    }
+    const target = stepProgress * totalLength;
+    const progresses = new Array(n).fill(0);
+    let acc = 0;
+    for (let i = 0; i < n; i++) {
+      if (acc + lengths[i] >= target) {
+        progresses[i] = lengths[i] > 0 ? (target - acc) / lengths[i] : 1;
+        break;
+      }
+      progresses[i] = 1;
+      acc += lengths[i];
+    }
+    return progresses;
   },
 
   // 绘制用户笔迹（画布 CSS 像素坐标，与详情页 drawUserStroke 同逻辑）。
@@ -694,6 +761,21 @@ Page({
     }
   },
 
+  // 填色开关：是否播放填色步骤。切换后步长（填色步骤是否计 0）与缓存都变：
+  // 正在播放则按新步长重启定时器（同 onSpeedTap 的处理）；drawOutlineLayer 里
+  // key 含 playFills 会自动重建 doneCache/outlineCache。录制进行中的步长在
+  // startRecording 里已算好（_rec.stepLengths），切开关不影响正在录的视频。
+  onTogglePlayFills() {
+    if (this._recording || this._recordStarting) return; // 录制中忽略（与倍速切换同口径）
+    this.setData({ playFills: !this.data.playFills });
+    this.drawOutlineLayer();
+    if (this.data.playing) {
+      if (this.playTimer) { clearInterval(this.playTimer); this.playTimer = null; }
+      if (this._phase === 'user') this.startUserPlayback(false);
+      else this.startPlay();
+    }
+  },
+
   // ========== 录制：右下角悬浮按钮（长按画布唤出，点按钮才开始） ==========
   // 长按不再直接开始录制：只把录制按钮显示出来（右下角），用户点它才走下面的
   // startRecording 全流程（确认弹窗 -> 离屏渲染循环 -> 存相册）。录制中再点 = 取消。
@@ -775,7 +857,7 @@ Page({
     this.userIndex = 0;
     this.userProgress = 0;
     this._phase = 'pattern';
-    this._doneStep = -1;
+    this._doneKey = null;
     this.setData({
       currentStep: 0,
       progress: 0,
@@ -895,22 +977,29 @@ Page({
     // 已完成的图案步骤
     ctx.drawImage(sim.lineLayer, 0, 0);
 
-    // 当前生长中的图案笔画（唯一每帧重画的部分）
+    // 当前生长中的图案笔画（唯一每帧重画的部分）。进度映射与可见播放同款
+    // （_stepStrokeProgresses，按笔画长度，填色步骤记 0）：stepProgress = 该步内已推进
+    // 像素 / 该步长度（零长度填色步骤视为已到 1 -> 整块出现），保证录制画面 = 屏幕所见。
     const { scale, offsetX, offsetY } = this.getTransform();
     if (sim.phase === 'pattern' && sim.step <= sim.endStep) {
       const st = drawing.steps[sim.step];
       if (st && st.strokes.length > 0) {
         const strokes = st.strokes;
-        const totalStrokes = strokes.length;
-        const strokesProgress = Math.min(sim.stepPx / (sim.stepLengths[sim.step] || 1), 1) * totalStrokes;
-        const completedStrokes = Math.floor(strokesProgress);
-        const currentStrokeProgress = strokesProgress - completedStrokes;
+        const stepLen = sim.stepLengths[sim.step];
+        const stepProgress = stepLen > 0 ? Math.min(sim.stepPx / stepLen, 1) : 1;
+        const progresses = this._stepStrokeProgresses(strokes, stepProgress);
         ctx.save();
         ctx.translate(offsetX, offsetY);
         ctx.scale(scale, scale);
-        for (let i = 0; i < completedStrokes; i++) this.drawStroke(ctx, strokes[i], 1, '#000', false, scale);
-        if (completedStrokes < totalStrokes && strokes[completedStrokes]) {
-          this.drawStroke(ctx, strokes[completedStrokes], currentStrokeProgress, config.PLAY_STROKE_COLOR, true, scale);
+        for (let i = 0; i < strokes.length; i++) {
+          const s = strokes[i];
+          const p = progresses[i];
+          if (isPatternFillStroke(s)) {
+            if (p >= 1) this.drawStroke(ctx, s, 1, '#000', false, scale);
+            continue;
+          }
+          if (p <= 0) continue;
+          this.drawStroke(ctx, s, p, p < 1 ? config.PLAY_STROKE_COLOR : '#000', p < 1, scale);
         }
         ctx.restore();
       }
@@ -1577,7 +1666,7 @@ Page({
       this._phase = 'pattern';
       this.userIndex = 0;
       this.userProgress = 0;
-      this._doneStep = -1; // 强制重建"已完成步骤"缓存（会回到第 0 步）
+      this._doneKey = null; // 强制重建"已完成步骤"缓存（会回到第 0 步）
       this.setData({ currentStep: 0, progress: 0, globalProgress: 0, playing: true });
       this.drawOutlineLayer();
       this.startPlay();
@@ -1597,7 +1686,7 @@ Page({
         this.startUserPlayback(true);
         return;
       }
-      this._doneStep = -1; // 从头重播，强制重建缓存
+      this._doneKey = null; // 从头重播，强制重建缓存
       this.setData({ currentStep: 0, progress: 0, globalProgress: 0 });
     }
     this.setData({ playing: true });

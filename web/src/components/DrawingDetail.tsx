@@ -23,6 +23,8 @@ import drawIcon from '../assets/draw.png';
 import scaleMoveIcon from '../assets/scale_move.png';
 import outlineIcon from '../assets/cat-solid.png';
 import outlineIconActive from '../assets/cat-solid-active.png';
+import fillIcon from '../assets/bucket.png';
+import fillIconActive from '../assets/bucket_active.png';
 import undoIcon from '../assets/undo.png';
 import clearIcon from '../assets/clear.png';
 import saveIcon from '../assets/save.png';
@@ -245,6 +247,7 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
             currentStep: state.currentStep,
             stepProgress: state.progress,
             showOutline: state.showOutline,
+            playFills: state.playFills,
             userActions,
             currentStroke: currentStrokeRef.current,
             view: viewRef.current
@@ -260,7 +263,7 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
     return () => {
       cancelAnimationFrame(animationId);
     };
-  }, [drawing, state.currentStep, state.progress, state.showOutline, userActions, drawLassoPreview]);
+  }, [drawing, state.currentStep, state.progress, state.showOutline, state.playFills, userActions, drawLassoPreview]);
 
   // 回放循环：与正常播放同速度（100px/s × speed）逐帧推进，独立驱动画布。
   // 与小程序 show 页 / DrawingStudio 同逻辑：图案阶段逐笔生长（只到已播到的步骤，
@@ -345,6 +348,7 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
         currentStep,
         stepProgress,
         showOutline: false,
+        playFills: state.playFills,
         userActions: revealed,
         currentStroke,
         currentStrokeProgress,
@@ -358,7 +362,7 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
     sim.last = performance.now();
     animationId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(animationId);
-  }, [replaying, drawing, state.speed]);
+  }, [replaying, drawing, state.speed, state.playFills]);
 
   // 开始回放：从头构建模拟状态（图案从第 0 步播到"已播到的步骤"，用户内容从第 0 条）
   const startReplay = useCallback(() => {
@@ -960,7 +964,7 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
   // 导出为图片（按原始视图合并三层，不受当前缩放/平移影响）
   const handleExport = useCallback(() => {
     try {
-      const dataUrl = exportToDataURL(drawing, state.currentStep, state.progress);
+      const dataUrl = exportToDataURL(drawing, state.currentStep, state.progress, state.playFills);
       if (!dataUrl) return;
       const link = document.createElement('a');
       link.download = `${drawing.name || 'drawing'}-${Date.now()}.png`;
@@ -970,7 +974,7 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
       console.error('导出失败:', err);
       alert('导出失败，请重试');
     }
-  }, [exportToDataURL, drawing, state.currentStep, state.progress]);
+  }, [exportToDataURL, drawing, state.currentStep, state.progress, state.playFills]);
 
   // 导出用户绘制路径为 JSON（输出本项目标准案例格式：steps[].strokes，
   // 与数据目录里的图案 JSON 一致，可直接被 gen_thumbnails.py 渲染）。
@@ -1066,7 +1070,7 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
     if (navigator.share && window.isSecureContext) {
       // Web Share Level 2：可附带文件（图片）。不支持 files 的平台回退为纯链接分享。
       try {
-        const dataUrl = exportToDataURL(drawing, state.currentStep, state.progress);
+        const dataUrl = exportToDataURL(drawing, state.currentStep, state.progress, state.playFills);
         if (dataUrl) {
           const blob = dataUrlToBlob(dataUrl);
           const file = new File([blob], `${drawing.name || 'drawing'}.png`, { type: 'image/png' });
@@ -1093,7 +1097,7 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
     } else {
       alert(url);
     }
-  }, [exportToDataURL, drawing, state.currentStep, state.progress]);
+  }, [exportToDataURL, drawing, state.currentStep, state.progress, state.playFills]);
 
   // 丢弃进行中的套索圈选（换工具/退出绘制模式时）：清点列 + 复位手势 + 清顶层预览
   const discardLasso = useCallback(() => {
@@ -1153,11 +1157,15 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
     return () => clearTimeout(t);
   }, [menuOpen]);
 
-  // 类别行点击：轮廓 => 直接开关；图转线稿 => 弹图选择；颜色 => 弹颜色 popover；
+  // 类别行点击：轮廓 => 直接开关；填色 => 直接开关；图转线稿 => 弹图选择；颜色 => 弹颜色 popover；
   // 笔/粗细/更多 => 弹 popover 环（锚在按钮上方）。颜色环与网格环互斥。
   const handleCategoryTap = useCallback((key: string, el?: HTMLButtonElement | null) => {
     if (key === 'outline') {
       actions.toggleOutline();
+      return;
+    }
+    if (key === 'fill') {
+      actions.togglePlayFills();
       return;
     }
     if (key === 'convert') {
@@ -1430,7 +1438,7 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
         </div>
       </div>
 
-      {/* 明牌类别行（播放栏上方）：轮廓 / 笔 / 颜色 / 粗细 / 图转线稿 / 更多，图标实时反映当前状态 */}
+      {/* 明牌类别行（播放栏上方）：轮廓 / 填色 / 笔 / 颜色 / 粗细 / 图转线稿 / 更多，图标实时反映当前状态 */}
       <div className="category-bar">
         <button
           className={`cat-item ${state.showOutline ? 'active' : ''}`}
@@ -1439,6 +1447,15 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
         >
           <span className="cat-icon-wrap">
             <img className="cat-icon" src={state.showOutline ? outlineIconActive : outlineIcon} alt="轮廓" />
+          </span>
+        </button>
+        <button
+          className={`cat-item ${state.playFills ? 'active' : ''}`}
+          onClick={() => handleCategoryTap('fill')}
+          title={state.playFills ? '填色步骤（开）' : '填色步骤（关）'}
+        >
+          <span className="cat-icon-wrap">
+            <img className="cat-icon" src={state.playFills ? fillIconActive : fillIcon} alt="填色" />
           </span>
         </button>
         <button

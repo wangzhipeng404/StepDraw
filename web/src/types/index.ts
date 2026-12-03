@@ -62,6 +62,7 @@ export interface PlayState {
   speed: number; // 倍速 0.5 | 1 | 2
   loopCurrentStep: boolean; // 单步循环
   showOutline: boolean; // 显示轮廓底图
+  playFills: boolean; // 播放填色步骤（涂色本数据里的封闭多边形）
 }
 
 // 演示模式

@@ -33,9 +33,10 @@ export function useDrawingCanvas() {
   const exportToDataURL = useCallback((
     drawing: Drawing,
     currentStep: number,
-    stepProgress: number
+    stepProgress: number,
+    playFills: boolean
   ) => {
-    return exportLayersToDataURL(layerStateRef.current, drawing, currentStep, stepProgress);
+    return exportLayersToDataURL(layerStateRef.current, drawing, currentStep, stepProgress, playFills);
   }, []);
 
   return { outlineRef, historyRef, brushRef, render, exportToDataURL };

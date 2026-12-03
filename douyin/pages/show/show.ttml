@@ -27,9 +27,16 @@
     </view>
   </view>
 
-  <!-- 左下角倍速悬浮按钮：点击轮询 0.5 / 0.75 / 1 / 1.25 / 1.5 / 2 / 4 倍速，文案实时显示当前值 -->
-  <view class="speed-fab" bindtap="onSpeedTap" hover-class="speed-fab-hover">
-    <text class="speed-fab-text">{{speed}}x</text>
+  <!-- 左下角悬浮按钮行：倍速（左）+ 填色开关（右），flex 并排（倍速按钮宽度可变，flex 自动留间距） -->
+  <view class="fab-row">
+    <view class="speed-fab" bindtap="onSpeedTap" hover-class="speed-fab-hover">
+      <text class="speed-fab-text">{{speed}}x</text>
+    </view>
+    <!-- 填色开关：控制是否播放填色步骤（涂色本数据里的封闭多边形）。默认开启，
+         开启时整块填色（桶图标高亮），关闭时填色步骤整步跳过。 -->
+    <view class="fill-fab {{playFills ? 'active' : ''}}" bindtap="onTogglePlayFills" hover-class="speed-fab-hover">
+      <image class="fill-fab-icon" src="{{playFills ? '/images/bucket_active.png' : '/images/bucket.png'}}" mode="aspectFit" />
+    </view>
   </view>
 
   <!-- 右下角悬浮按钮：open-type="uploadDouyinVideo" 触发 onUploadDouyinVideo 钩子

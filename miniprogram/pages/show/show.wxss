@@ -105,6 +105,33 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* ========== 左下角填色开关悬浮按钮（在倍速按钮右侧，横向并排） ========== */
+.fill-fab {
+  position: fixed;
+  left: calc(32rpx + 96rpx + 16rpx); /* 倍速按钮(宽96rpx, left 32rpx) + 16rpx 间距 */
+  bottom: calc(48rpx + env(safe-area-inset-bottom));
+  width: 72rpx;
+  height: 72rpx;
+  border-radius: 36rpx;
+  background: #fff;
+  box-shadow: 0 8rpx 24rpx rgba(0, 0, 0, 0.18);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+  box-sizing: border-box;
+}
+
+.fill-fab-icon {
+  width: 44rpx;
+  height: 44rpx;
+}
+
+/* 开启态：浅紫底，桶图标用高亮版（active 图本身是彩色，无需再叠加颜色） */
+.fill-fab.active {
+  background: #f1e6ff;
+}
+
 /* ========== 右下角录制悬浮按钮（长按画布后显示） ========== */
 .record-fab {
   position: fixed;

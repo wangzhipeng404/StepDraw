@@ -17,9 +17,41 @@ function getStrokeLength(stroke) {
   return length;
 }
 
-// 计算一个步骤的总长度（所有笔画长度之和）
+// 计算一个步骤的总长度（所有笔画播放时长长度之和；填色步骤记 0，不占时长）
 function getStepLength(step) {
-  return step.strokes.reduce((sum, stroke) => sum + getStrokeLength(stroke), 0);
+  return step.strokes.reduce((sum, stroke) => sum + getStrokePlayLength(stroke), 0);
+}
+
+// 填色步骤（涂色本数据）：width===0 且 fill 为具体颜色（"none" 是字符串、不是颜色），
+// points 是封闭多边形（首尾点相同）。播放时按多边形整块填色、不描边，不占播放时长。
+// 判定与 web 端 isPatternFillStroke 一致。
+function isPatternFillStroke(stroke) {
+  if (!stroke) return false;
+  if (stroke.type === 'fill') return true;
+  return stroke.width === 0
+    && typeof stroke.fill === 'string'
+    && stroke.fill !== 'none';
+}
+
+// 一个笔画的播放时长长度：填色步骤记 0（整块出现、不占时长），普通笔画 = 点列弧长。
+function getStrokePlayLength(stroke) {
+  if (isPatternFillStroke(stroke)) return 0;
+  return getStrokeLength(stroke);
+}
+
+// 画一个填色步骤：按 points 多边形填充 fill 色（viewBox 坐标系，调用方已 apply 变换）。
+// 整块填充、不描边（与 web 端 renderPatternFillStroke 一致）。
+function renderPatternFillStroke(ctx, stroke) {
+  const color = stroke.fill || stroke.color;
+  if (!color || color === 'none' || !Array.isArray(stroke.points) || stroke.points.length < 3) return;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(stroke.points[0][0], stroke.points[0][1]);
+  for (let i = 1; i < stroke.points.length; i++) {
+    ctx.lineTo(stroke.points[i][0], stroke.points[i][1]);
+  }
+  ctx.closePath();
+  ctx.fill();
 }
 
 // 一笔一笔 StepDraw - 小程序展示模式页
@@ -43,6 +75,9 @@ Page({
     canvasH: 0,
     // 轮廓默认隐藏，双击画布切换显示
     showOutline: false,
+    // 是否播放填色步骤（涂色本数据里 width:0 的封闭多边形）。默认开启：
+    // 开启时按多边形整块填色；关闭时填色步骤整步跳过（不占时长、不出现）。
+    playFills: true,
     // 用户是否画过（放映回放模式下决定是否在图案播完后接用户内容回放）
     hasUserStrokes: false,
     // 用户内容回放阶段的提示文案（非空时覆盖右下角步骤提示）
@@ -213,6 +248,20 @@ Page({
     const next = speeds[(idx + 1) % speeds.length];
     this.setData({ speed: next });
     tt.showToast({ title: next + 'x', icon: 'none', duration: 800 });
+    if (this.data.playing) {
+      if (this.playTimer) { clearInterval(this.playTimer); this.playTimer = null; }
+      if (this._phase === 'user') this.startUserPlayback(false);
+      else this.startPlay();
+    }
+  },
+
+  // 填色开关：是否播放填色步骤。抖音图案是直绘，切换后 drawOutlineLayer 下次重绘即按新状态
+  // 出图；正在播放则按新步长重启定时器（填色步骤是否计 0）。录制进行中的步长已锁在
+  // _rec.stepLengths，切开关不影响正在录的视频。
+  onTogglePlayFills() {
+    if (this._recording || this._recordStarting) return; // 录制中忽略（与倍速切换同口径）
+    this.setData({ playFills: !this.data.playFills });
+    this.drawOutlineLayer();
     if (this.data.playing) {
       if (this.playTimer) { clearInterval(this.playTimer); this.playTimer = null; }
       if (this._phase === 'user') this.startUserPlayback(false);
@@ -431,6 +480,14 @@ Page({
   drawStroke(ctx, stroke, progress, color, isCurrent, userScale) {
     const points = stroke.points;
     if (points.length < 2) return;
+
+    // 填色步骤：整块填色、不描边（不随 progress 生长）。playFills 关时整步不画。
+    // 抖音图案是直绘（不走离屏缓存），本分支覆盖 drawOutlineLayer 的三处直绘循环
+    // （轮廓@15% / 已完成步骤 / 当前步动画）以及录制路径。
+    if (isPatternFillStroke(stroke)) {
+      if (this.data.playFills) renderPatternFillStroke(ctx, stroke);
+      return;
+    }
 
     ctx.beginPath();
     ctx.strokeStyle = color;

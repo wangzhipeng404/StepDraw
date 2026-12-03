@@ -37,6 +37,9 @@ export function useDrawingPlayer({ drawing, initialState }: UseDrawingPlayerProp
     speed: 1,
     loopCurrentStep: false,
     showOutline: true,
+    // 是否播放填色步骤（涂色本数据里的封闭多边形）。默认开启：开启时按多边形整块
+    // 填色（到达即整块出现），关闭时填色步骤整步跳过（填色步骤时长本就记 0，不占时长）。
+    playFills: true,
     ...initialState
   });
 
@@ -136,6 +139,11 @@ export function useDrawingPlayer({ drawing, initialState }: UseDrawingPlayerProp
   // 切换轮廓底图
   const toggleOutline = useCallback(() => {
     setState(prev => ({ ...prev, showOutline: !prev.showOutline }));
+  }, []);
+
+  // 填色步骤开关：是否播放填色步骤（涂色本数据里的封闭多边形）。
+  const togglePlayFills = useCallback(() => {
+    setState(prev => ({ ...prev, playFills: !prev.playFills }));
   }, []);
 
   // 动画循环
@@ -242,6 +250,7 @@ export function useDrawingPlayer({ drawing, initialState }: UseDrawingPlayerProp
       toggleSpeed,
       toggleLoop,
       toggleOutline,
+      togglePlayFills,
       setGlobalProgress
     },
     getGlobalProgress
