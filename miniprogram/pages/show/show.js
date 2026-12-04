@@ -1,15 +1,12 @@
-// 计算两点之间的距离
 function distance(p1, p2) {
   const dx = p2[0] - p1[0];
   const dy = p2[1] - p1[1];
   return Math.sqrt(dx * dx + dy * dy);
 }
 
-// 计算一个笔画的总长度
 function getStrokeLength(stroke) {
-  const points = stroke.points;
-  if (points.length < 2) return 0;
-
+  const points = stroke && stroke.points;
+  if (!points || points.length < 2) return 0;
   let length = 0;
   for (let i = 1; i < points.length; i++) {
     length += distance(points[i - 1], points[i]);
@@ -17,14 +14,6 @@ function getStrokeLength(stroke) {
   return length;
 }
 
-// 计算一个步骤的总长度（所有笔画播放时长长度之和；填色步骤记 0，不占时长）
-function getStepLength(step) {
-  return step.strokes.reduce((sum, stroke) => sum + getStrokePlayLength(stroke), 0);
-}
-
-// 填色步骤（涂色本数据）：width===0 且 fill 为具体颜色（"none" 是字符串、不是颜色），
-// points 是封闭多边形（首尾点相同）。播放时按多边形整块填色、不描边，不占播放时长。
-// 判定与 web 端 isPatternFillStroke 一致。
 function isPatternFillStroke(stroke) {
   if (!stroke) return false;
   if (stroke.type === 'fill') return true;
@@ -33,56 +22,17 @@ function isPatternFillStroke(stroke) {
     && stroke.fill !== 'none';
 }
 
-// 一个笔画的播放时长长度：填色步骤记 0（整块出现、不占时长），普通笔画 = 弧长
-// （新格式优先用转换器预计算的 d 总长 stroke.length，曲线弧长比折线弦长更接近
-// 真实手感；缺省回退 points 折线弧长）。与 web 端 getStrokePlayLength 一致。
 function getStrokePlayLength(stroke) {
   if (isPatternFillStroke(stroke)) return 0;
   if (typeof stroke.length === 'number' && stroke.length > 0) return stroke.length;
   return getStrokeLength(stroke);
 }
 
-// 画一个填色步骤：viewBox 坐标系，调用方已 apply 变换。
-// 新格式优先用 d 走 Path2D（真曲线 + fillRule 正确挖洞），旧格式走 points 多边形。
-// 整块填充、不描边（与 web 端 renderPatternFillStroke 一致）。
-// 注意：不碰 globalAlpha——半透明度由 renderPatternFillStrokeWithOpacity 统一设置。
-function renderPatternFillStroke(ctx, stroke) {
-  const color = stroke.fill || stroke.color;
-  if (!color || color === 'none') return;
-  const path = getStrokePath(ctx, stroke);
-  if (path) {
-    ctx.fillStyle = color;
-    if (fillStrokePath(ctx, path, stroke.fillRule)) return;
-    // Path2D 填充失败（个别基础库）-> 回退 points 多边形，保证不丢画面
-    if (!Array.isArray(stroke.points) || stroke.points.length < 3) return;
-  } else if (!Array.isArray(stroke.points) || stroke.points.length < 3) {
-    return;
-  }
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(stroke.points[0][0], stroke.points[0][1]);
-  for (let i = 1; i < stroke.points.length; i++) {
-    ctx.lineTo(stroke.points[i][0], stroke.points[i][1]);
-  }
-  ctx.closePath();
-  ctx.fill();
+function getStepLength(step) {
+  if (!step || !step.strokes) return 0;
+  return step.strokes.reduce((sum, stroke) => sum + getStrokePlayLength(stroke), 0);
 }
 
-// 填色笔画的播放渲染入口：应用新格式的 stroke.opacity（半透明图层叠加）
-// 后调 renderPatternFillStroke，再恢复（与 web 端一致）。
-function renderPatternFillStrokeWithOpacity(ctx, stroke) {
-  const opacity = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
-  ctx.save();
-  if (opacity < 1) ctx.globalAlpha *= opacity;
-  renderPatternFillStroke(ctx, stroke);
-  ctx.restore();
-}
-
-// 一笔一笔 StepDraw - 小程序展示模式页
-// 入口一：长按分类卡片（?id=xxx），进入即自动播放绘制动画
-// 入口二：详情页"放映"按钮，globalData.replayPayload 携带 {drawing, userActions, id}，
-//         先播放参考图案，再按时间序回放用户内容（phase 2）：
-//         笔画按弧长生长，填充直接填入（无生长动画），填充垫在图案黑线之下
 const config = require('../../config');
 const { tintMask } = require('../../utils/fill');
 const { getStrokePath, fillStrokePath } = require('../../utils/strokePath');
@@ -98,98 +48,68 @@ Page({
     globalProgress: 0,
     canvasW: 0,
     canvasH: 0,
-    // 轮廓默认隐藏，双击画布切换显示
     showOutline: false,
-    // 是否播放填色步骤（涂色本数据里 width:0 的封闭多边形）。默认开启：
-    // 开启时按多边形整块填色；关闭时填色步骤整步跳过（不占时长、不出现）。
     playFills: true,
-    // 用户是否画过（放映回放模式下决定是否在图案播完后接用户内容回放）
     hasUserStrokes: false,
-    // 用户内容回放阶段的提示文案（非空时覆盖右下角步骤提示）
     phaseText: '',
-    // 右下角录制按钮显隐：长按画布后出现（不再长按直接录制），点按钮才开始
     showRecordBtn: false,
-    // 录制中（右下角录制按钮的录制态：变红 + 显示停止方块）
     recording: false
   },
 
-  // 单层画布：只播放图案，没有用户绘制，不需要三层
   outlineCanvas: null,
   outlineCtx: null,
   canvasesReady: false,
-
-  // 离屏缓存：轮廓底图（灰色全图案）、已完成步骤
   outlineCache: null,
   doneCache: null,
 
-  // ========== 用户内容回放（放映模式，phase 2） ==========
-  // 按详情页 userActions 的时间序回放：笔画按弧长生长，填充直接填入（无生长动画）。
-  // 逐帧状态放实例字段，不进 data（不需要驱动视图，省 setData）
-  userActions: [],    // 时间序混排 {kind:'stroke',stroke} | {kind:'fill',fill}
-  userIndex: 0,       // 下一个要回放的 action 下标
-  userProgress: 0,    // 当前笔画的弧长进度 0~1（填充没有进度，直接出现）
-  _phase: 'pattern',  // 'pattern' 播放图案 | 'user' 回放用户内容 | 'done' 全部结束
-  _fillTintCache: {}, // fill.key -> 上色后的位图（tintMask 开销大，每个填充只算一次）
-  // 放映上限：从 detail 进入时 = 详情页播放到的步骤下标，图案动画播到该步即止
-  // （不提前露出未播步骤）；长按卡片进入 = null，无上限
+  userActions: [],
+  userIndex: 0,
+  userProgress: 0,
+  _phase: 'pattern',
+  _fillTintCache: {},
   _patternEndStep: null,
 
-  // ========== 录制：长按画布唤出右下角按钮 -> 点按钮 -> 询问 -> 把这段播放存成视频 ==========
-  // 架构（与可见播放完全解耦）：录制是一个自包含的"从头模拟渲染 + 逐帧捕获"循环。
-  //   场景画在【正方形离屏 2D 画布】上（边长 = min(画布宽,高) = 图案所在正方形边长），
-  //   渲染进度用独立的 _rec 模拟状态从 0 推进。每帧 await requestFrame() 后再画下一帧
-  //   （手动模式：requestFrame 决定输出帧）。用户【不需要】盯着看录制过程：可见页照常自己播
-  //   （录制期间暂停），离屏录制跑自己的进度（同一套速度逻辑），渲染循环播完 -> stop -> 存相册。
-  //   为何用 2D 离屏而非离屏 WebGL 镜像：旧架构把 2D 场景经 texImage2D 传成 WebGL 纹理供录制器
-  //   采，start() 后 drawing buffer 静默冻结 -> 录出全黑（实机已排除）；2D 画布位图永远新鲜。
-  _recorder: null,        // wx.createMediaRecorder 实例（对着正方形离屏 2D 画布）
-  _recordMirror: null,    // 录制画布 {canvas(离屏2D正方形), sceneCanvas, sceneCtx, gl:null, width, height}
-  _recording: false,      // start 成功后为 true；请求 stop 时立刻置 false（兼作防重复 stop 的闸）
-  _recordStarting: false, // start() 的 await 窗口内为 true，防二次进入
-  _recordDiscard: false,  // 点按钮取消 = true，stop 回来后丢弃不存相册
-  _rec: null,             // 录制渲染模拟状态 {phase, step, progress, stepLengths, endStep, ui, uIndex, uProgress, uLens}
-  _recMaxDurSec: 600,     // 录制器兜底时长上界（秒），同时用作渲染循环的超时保护
-  _recDone: false,        // 渲染循环已到达终点（定格收尾用）
-  _recErr: null,          // 渲染循环捕获的错误信息（非空 = 异常终止，丢弃不存）
-  // 可见画布(W×H) -> 正方形录制画布(recSize×recSize) 的平移量：图案在可见画布里以
-  // min(W,H) 为边长居中，录成正方形时只需平掉四周留白，图案/用户内容即严格对齐（最大化）。
+  // 录制状态
+  _recorder: null,
+  _recordMirror: null,
+  _recording: false,
+  _recordStarting: false,
+  _rec: null,
+  _recErr: null,
+  _recMaxDurSec: 600,
+  _recDone: false,
+  _recSpeed: 1,
+  _recLastTick: 0,
   _recShiftX: 0,
   _recShiftY: 0,
+  _pausedForRecord: false,
 
   onLoad(options) {
     const drawingId = options.id ? decodeURIComponent(options.id) : '';
-    this.drawingId = drawingId; // 保存 drawingId 用于分享
+    this.drawingId = drawingId;
 
-    // 放映入口：detail 页经 globalData 传了 {drawing, userActions, id}。
-    // userActions 是时间序混排的笔画+填充；有内容就进回放模式。
     const app = getApp();
     const payload = app.globalData.replayPayload;
-    app.globalData.replayPayload = null; // 取出即清，避免分享重进 show 页时重复回放
+    app.globalData.replayPayload = null;
+
     if (payload && payload.drawing) {
       this.userActions = payload.userActions || [];
-      if (payload.id) this.drawingId = payload.id; // 分享用
-      // 放映上限：只播到详情页当时的步骤（含该步），不提前露出未播步骤
-      this._patternEndStep =
-        typeof payload.playedStep === 'number'
-          ? payload.playedStep
-          : payload.drawing.steps.length - 1;
+      if (payload.id) this.drawingId = payload.id;
+      this._patternEndStep = typeof payload.playedStep === 'number'
+        ? payload.playedStep
+        : payload.drawing.steps.length - 1;
       this.setData({
         drawing: payload.drawing,
         totalSteps: payload.drawing.steps.length,
         globalProgress: 0,
         hasUserStrokes: this.userActions.length > 0
       });
-      wx.setNavigationBarTitle({
-        title: payload.drawing.name || '放映'
-      });
+      wx.setNavigationBarTitle({ title: payload.drawing.name || '放映' });
     } else {
-      this._patternEndStep = null; // 长按卡片进入：无上限，完整播放
+      this._patternEndStep = null;
       this.loadDrawing(drawingId);
     }
 
-    // 画布铺满剩余空间（宽=屏宽、高=窗口高，整块可看/可点），图案限制在
-    // "以屏幕宽为边长的正方形"内居中（见 getTransform）——与详情页同一口径，
-    // 保证放映回放时用户笔画/填充（按画布像素坐标存储）严格对齐、能正常播放。
     const systemInfo = wx.getSystemInfoSync();
     this.setData({
       canvasW: Math.max(80, Math.floor(systemInfo.windowWidth)),
@@ -201,25 +121,41 @@ Page({
     const query = wx.createSelectorQuery().in(this);
     query.select('#outlineCanvas').fields({ node: true, size: true });
     query.exec((res) => {
-      if (!res[0]) return;
-
+      if (!res || !res[0]) return;
       const canvas = res[0].node;
-      // 取整：画布 backing store 用整数尺寸（避免取整不一致导致 drawImage/getImageData 边界问题）
       canvas.width = Math.floor(res[0].width);
       canvas.height = Math.floor(res[0].height);
-
       this.outlineCanvas = canvas;
       this.outlineCtx = canvas.getContext('2d');
       this.canvasWidth = Math.floor(res[0].width);
       this.canvasHeight = Math.floor(res[0].height);
       this.canvasesReady = true;
-
-      // 数据已加载完成则立即绘制并开播
       if (this.data.drawing) {
         this.drawOutlineLayer();
         this.startAutoPlay();
       }
     });
+  },
+
+  onUnload() {
+    if (this.playTimer) clearInterval(this.playTimer);
+    if (this._tapTimer) clearTimeout(this._tapTimer);
+    if (this._recording || this._recorder) {
+      this._stopRecording(true);
+    } else {
+      this._recording = false;
+      this.releaseRecordMirror();
+    }
+  },
+
+  onShareAppMessage() {
+    const { drawing } = this.data;
+    const drawingId = this.drawingId || '';
+    return {
+      title: drawing ? `我发现一个宝藏小程序 Step Draw，一起来看${drawing.name}怎么画！` : '我发现一个宝藏小程序 Step Draw，一起来看吧',
+      path: `/pages/show/show?id=${encodeURIComponent(drawingId)}`,
+      imageUrl: drawing && drawing.thumbnail ? config.getAssetUrl(drawing.thumbnail) : undefined
+    };
   },
 
   loadDrawing(id) {
@@ -229,12 +165,7 @@ Page({
       success: (res) => {
         const drawing = res.data;
         wx.hideLoading();
-        this.setData({
-          drawing,
-          totalSteps: drawing.steps.length,
-          globalProgress: 0
-        }, () => {
-          // Canvas 已初始化则立即绘制并开播
+        this.setData({ drawing: drawing, totalSteps: drawing.steps.length, globalProgress: 0 }, () => {
           if (this.canvasesReady) {
             this.drawOutlineLayer();
             this.startAutoPlay();
@@ -244,33 +175,23 @@ Page({
       fail: (err) => {
         wx.hideLoading();
         console.error('加载图案失败:', err);
-        wx.showToast({
-          title: '加载失败',
-          icon: 'none'
-        });
+        wx.showToast({ title: '加载失败', icon: 'none' });
       }
     });
   },
 
-  // 进入即自动播放（只触发一次，避免数据/画布就绪顺序不同导致重复开播）
   startAutoPlay() {
     if (this._autoPlayStarted) return;
     if (!this.data.drawing || !this.canvasesReady) return;
     this._autoPlayStarted = true;
-
     this.setData({ playing: true });
     this.startPlay();
   },
 
-  // 获取画布变换矩阵（viewBox -> 画布 CSS 像素）。
-  // 图案限制在"以屏幕宽为边长的正方形"内：正方形边长 = min(画布宽, 画布高)
-  // （竖屏即屏幕宽），居中放在画布中心 —— 正方形之外的上下留白不影响图案。
-  // 与详情页同一公式，两页图案与用户内容位置严格一致。
   getTransform() {
     const width = this.canvasWidth;
     const height = this.canvasHeight;
-    const { viewBox } = this.data.drawing;
-
+    const viewBox = this.data.drawing.viewBox;
     const square = Math.min(width, height);
     const patternWidth = viewBox[2] - viewBox[0];
     const patternHeight = viewBox[3] - viewBox[1];
@@ -279,69 +200,59 @@ Page({
     const squareTop = (height - square) / 2;
     const offsetX = squareLeft + (square - patternWidth * scale) / 2 - viewBox[0] * scale;
     const offsetY = squareTop + (square - patternHeight * scale) / 2 - viewBox[1] * scale;
-    return { scale, offsetX, offsetY };
+    return { scale: scale, offsetX: offsetX, offsetY: offsetY };
   },
 
-  // 创建离屏画布
   createLayer() {
-    return wx.createOffscreenCanvas({
-      type: '2d',
-      width: this.canvasWidth,
-      height: this.canvasHeight
-    });
+    return wx.createOffscreenCanvas({ type: '2d', width: this.canvasWidth, height: this.canvasHeight });
   },
 
-  // 重建已完成步骤的离屏缓存（只在步骤切换时调用）
   rebuildDoneCache() {
     if (!this.outlineCtx) return;
-    const { drawing, currentStep } = this.data;
-    const { scale, offsetX, offsetY } = this.getTransform();
-
+    const drawing = this.data.drawing;
+    const currentStep = this.data.currentStep;
+    const t = this.getTransform();
     const cache = this.createLayer();
     const ctx = cache.getContext('2d');
     ctx.save();
-    ctx.translate(offsetX, offsetY);
-    ctx.scale(scale, scale);
+    ctx.translate(t.offsetX, t.offsetY);
+    ctx.scale(t.scale, t.scale);
     for (let i = 0; i < currentStep; i++) {
-      for (const stroke of drawing.steps[i].strokes) {
-        this.drawStroke(ctx, stroke, 1, '#000', false, scale);
+      const strokes = drawing.steps[i].strokes;
+      for (let j = 0; j < strokes.length; j++) {
+        this.drawStroke(ctx, strokes[j], 1, '#000', false, t.scale);
       }
     }
     ctx.restore();
     this.doneCache = cache;
   },
 
-  // 重建轮廓底图的离屏缓存（构建一次即可，显隐由 showOutline 控制）
   rebuildOutlineCache() {
     if (!this.outlineCtx) return;
-    const { drawing } = this.data;
-    const { scale, offsetX, offsetY } = this.getTransform();
-
+    const drawing = this.data.drawing;
+    const t = this.getTransform();
     const cache = this.createLayer();
     const ctx = cache.getContext('2d');
     ctx.save();
-    ctx.translate(offsetX, offsetY);
-    ctx.scale(scale, scale);
+    ctx.translate(t.offsetX, t.offsetY);
+    ctx.scale(t.scale, t.scale);
     ctx.globalAlpha = 0.15;
-    for (const step of drawing.steps) {
-      for (const stroke of step.strokes) {
-        this.drawStroke(ctx, stroke, 1, '#333', false, scale);
+    for (let i = 0; i < drawing.steps.length; i++) {
+      const strokes = drawing.steps[i].strokes;
+      for (let j = 0; j < strokes.length; j++) {
+        this.drawStroke(ctx, strokes[j], 1, '#333', false, t.scale);
       }
     }
     ctx.restore();
     this.outlineCache = cache;
   },
 
-  // 绘制图案层（轮廓底图 + 已完成步骤 + 当前动画笔画）
-  // 性能要点：静态内容走离屏缓存，每帧只在缓存间 drawImage 一次全图 + 一笔动画笔画
   drawOutlineLayer() {
     if (!this.outlineCtx || !this.data.drawing) return;
-
-    const { drawing, currentStep, progress } = this.data;
+    const drawing = this.data.drawing;
+    const currentStep = this.data.currentStep;
+    const progress = this.data.progress;
     const ctx = this.outlineCtx;
-
-    // 失效检查：步骤或填色开关变化后重建静态缓存（填色开关改变"哪些填色块可见"，
-    // doneCache / outlineCache 都要随之重建，故纳入 key）
     const doneKey = currentStep + (this.data.playFills ? ':f' : '');
     if (this.doneCache === null || this._doneKey !== doneKey) {
       this.rebuildDoneCache();
@@ -352,57 +263,38 @@ Page({
       this.rebuildOutlineCache();
       this._outlineKey = outlineKey;
     }
-
     ctx.clearRect(0, 0, this.canvasWidth, this.canvasHeight);
     if (this.outlineCache && this.data.showOutline) ctx.drawImage(this.outlineCache, 0, 0);
-
-    // 放映回放 phase 2：填充垫在图案黑线之下（涂色本效果），先画填充再画图案线条
     const inUserPhase = this._phase === 'user' || this._phase === 'done';
     if (inUserPhase) this.drawUserFills(ctx);
-
     if (this.doneCache) ctx.drawImage(this.doneCache, 0, 0);
 
-    // 当前步骤的动画部分（参考图案）
-    const { scale, offsetX, offsetY } = this.getTransform();
-    const currentStepData = drawing.steps[currentStep];
-    if (currentStepData && currentStepData.strokes.length > 0) {
-      const strokes = currentStepData.strokes;
-      const totalStrokes = strokes.length;
-      ctx.save();
-      ctx.translate(offsetX, offsetY);
-      ctx.scale(scale, scale);
-
-      // 当前步骤按笔画【长度】映射进度（与 startPlay 同口径 _stepStrokeProgresses）：
-      // 填色步骤记 0、到达即整块出现（drawStroke 内部按 playFills 决定是否真画）；
-      // 纯线条步骤退化为原均分行为（单线条时两者等价）。
+    const t = this.getTransform();
+    const cur = drawing.steps[currentStep];
+    if (cur && cur.strokes && cur.strokes.length > 0) {
+      const strokes = cur.strokes;
       const progresses = this._stepStrokeProgresses(strokes, progress);
-      for (let i = 0; i < totalStrokes; i++) {
+      ctx.save();
+      ctx.translate(t.offsetX, t.offsetY);
+      ctx.scale(t.scale, t.scale);
+      for (let i = 0; i < strokes.length; i++) {
         const s = strokes[i];
         const p = progresses[i];
         if (isPatternFillStroke(s)) {
-          // 填色步骤：进度到达（p>=1）才整块出现；未到不画
-          if (p >= 1) this.drawStroke(ctx, s, 1, '#000', false, scale);
+          if (p >= 1) this.drawStroke(ctx, s, 1, '#000', false, t.scale);
           continue;
         }
         if (p <= 0) continue;
-        this.drawStroke(ctx, s, p, p < 1 ? config.PLAY_STROKE_COLOR : '#000', p < 1, scale);
+        this.drawStroke(ctx, s, p, p < 1 ? config.PLAY_STROKE_COLOR : '#000', p < 1, t.scale);
       }
       ctx.restore();
     }
-
-    // 放映回放 phase 2：用户笔画画在图案黑线之上（与详情页一致）。
-    // phase='done' 时定格最终画面（图案 + 全部填充 + 全部笔画）。
     if (inUserPhase) this.drawUserStrokes(ctx);
   },
 
-  // 用户填充回放：按时间序画已"到达"的填充（垫在图案黑线之下，涂色本效果）。
-  // 填充在回放中直接出现（无生长动画），到达时刻 = 其下标 <= 当前 userIndex。
-  // tintMask 开销大（整幅 getImageData），按 fill.key 缓存上色结果，每个填充只算一次。
   drawUserFills(ctx) {
     const actions = this.userActions;
     const limit = this._phase === 'done' ? actions.length : this.userIndex + 1;
-    // phase='user' 且当前这条是填充时它也应已出现（见 startUserPlayback 的处理），
-    // 所以取到 userIndex（含）为止；正在生长中的那条是笔画，不画填充。
     for (let i = 0; i < limit && i < actions.length; i++) {
       const a = actions[i];
       if (a.kind !== 'fill' || !a.fill || !a.fill.mask) continue;
@@ -415,7 +307,6 @@ Page({
     }
   },
 
-  // 用户笔画回放：按时间序画已完成的笔画 + 正在生长的当前笔画（画在图案线之上）。
   drawUserStrokes(ctx) {
     const actions = this.userActions;
     const doneCount = this._phase === 'done' ? actions.length : this.userIndex;
@@ -432,101 +323,93 @@ Page({
   },
 
   drawStroke(ctx, stroke, progress, color, isCurrent, userScale) {
-    const points = stroke.points;
-    const path = getStrokePath(ctx, stroke);
+    const points = stroke.points || [];
+    let path = null;
+    try { path = getStrokePath(ctx, stroke); } catch (e) { path = null; }
     if (points.length < 2 && !path) return;
 
-    // 填色步骤：整块填色、不描边（不随 progress 生长）。playFills 关时整步不画。
-    // 覆盖本方法所有调用点（已完成缓存 / 轮廓底图 / 当前步动画 / 录制路径）。
     if (isPatternFillStroke(stroke)) {
-      if (this.data.playFills) renderPatternFillStrokeWithOpacity(ctx, stroke);
+      if (this.data.playFills) this._fillPattern(ctx, stroke);
       return;
     }
 
-    // 原生 SVG 路径（新格式 d）：Path2D 直接吃真曲线。
-    // progress=1 时整条 stroke(path)；progress<1 走 points 折线前缀
-    // （同 web 端 renderStroke 的取舍）。stroke(path) 个别基础库若抛错，
-    // 回退 points 折线整条画（不 return、落到下方），保证这条笔不丢。
     if (path && progress >= 1) {
       ctx.save();
-      const opacity = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
-      if (opacity < 1) ctx.globalAlpha *= opacity;
+      const op = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
+      if (op < 1) ctx.globalAlpha *= op;
       ctx.strokeStyle = color;
-      // 原始图案笔画按 viewBox 比例转换
       ctx.lineWidth = stroke.width / this.canvasWidth * 256;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       let ok = false;
-      try {
-        ctx.stroke(path);
-        ok = true;
-      } catch (e) {
-        ok = false;
-      }
+      try { ctx.stroke(path); ok = true; } catch (e) { ok = false; }
       ctx.restore();
       if (ok) return;
       if (points.length < 2) return;
     }
 
     if (points.length < 2) return;
-
-    const opacity = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
     ctx.save();
-    if (opacity < 1) ctx.globalAlpha *= opacity;
+    const op2 = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
+    if (op2 < 1) ctx.globalAlpha *= op2;
     ctx.beginPath();
     ctx.strokeStyle = color;
-    // 原始图案笔画按 viewBox 比例转换
     ctx.lineWidth = stroke.width / this.canvasWidth * 256;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
     if (isCurrent && progress < 1) {
-      // 进度为 0 时不绘制（零长度线段 + round 线帽会画出一个起点圆点）
       if (progress <= 0) { ctx.restore(); return; }
-
-      // 按进度绘制（基于长度而非点数）
-      const totalLength = this.getStrokeLength(points);
-      if (totalLength === 0) { ctx.restore(); return; }
-
-      const targetLength = progress * totalLength;
-      let accumulatedLength = 0;
-
+      const total = getStrokeLength({ points: points });
+      if (total === 0) { ctx.restore(); return; }
+      const target = progress * total;
+      let acc = 0;
       ctx.moveTo(points[0][0], points[0][1]);
-
       for (let i = 1; i < points.length; i++) {
         const dx = points[i][0] - points[i - 1][0];
         const dy = points[i][1] - points[i - 1][1];
-        const segmentLength = Math.sqrt(dx * dx + dy * dy);
-
-        if (accumulatedLength + segmentLength >= targetLength) {
-          // 插值当前线段
-          const remaining = targetLength - accumulatedLength;
-          const segmentProgress = remaining / segmentLength;
-          ctx.lineTo(
-            points[i - 1][0] + (points[i][0] - points[i - 1][0]) * segmentProgress,
-            points[i - 1][1] + (points[i][1] - points[i - 1][1]) * segmentProgress
-          );
+        const seg = Math.sqrt(dx * dx + dy * dy);
+        if (acc + seg >= target) {
+          const t = (target - acc) / seg;
+          ctx.lineTo(points[i - 1][0] + dx * t, points[i - 1][1] + dy * t);
           break;
         }
         ctx.lineTo(points[i][0], points[i][1]);
-        accumulatedLength += segmentLength;
+        acc += seg;
       }
     } else {
-      // 完整绘制
       ctx.moveTo(points[0][0], points[0][1]);
-      for (let i = 1; i < points.length; i++) {
-        ctx.lineTo(points[i][0], points[i][1]);
-      }
+      for (let i = 1; i < points.length; i++) ctx.lineTo(points[i][0], points[i][1]);
     }
-
     ctx.stroke();
     ctx.restore();
   },
 
-  // 计算笔画的总长度
-  getStrokeLength(points) {
-    if (points.length < 2) return 0;
+  _fillPattern(ctx, stroke) {
+    const color = stroke.fill || stroke.color;
+    if (!color || color === 'none') return;
+    const pts = stroke.points || [];
+    ctx.save();
+    const op = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
+    if (op < 1) ctx.globalAlpha *= op;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    if (pts.length >= 3) {
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+      ctx.closePath();
+    }
+    let path = null;
+    try { path = getStrokePath(ctx, stroke); } catch (e) { path = null; }
+    try {
+      if (path) fillStrokePath(ctx, path, stroke.fillRule);
+      else if (pts.length >= 3) ctx.fill();
+    } catch (e) { /* ignore */ }
+    ctx.restore();
+  },
 
+  getStrokeLength(points) {
+    if (!points || points.length < 2) return 0;
     let length = 0;
     for (let i = 1; i < points.length; i++) {
       const dx = points[i][0] - points[i - 1][0];
@@ -536,23 +419,20 @@ Page({
     return length;
   },
 
-  // 当前步骤内各笔画的进度（0~1 数组），与 startPlay 播放口径一致（按笔画播放时长
-  // 长度映射，填色步骤记 0）。供当前步动画共用，保证"屏幕所见 = 播放进度"严格一致
-  // （同 web 端 getStepStrokesProgress、同详情页 _stepStrokeProgresses）。
   _stepStrokeProgresses(strokes, stepProgress) {
     const n = strokes.length;
-    if (stepProgress >= 1) return strokes.map(() => 1);
-    if (stepProgress <= 0) return strokes.map(() => 0);
-
-    const lengths = strokes.map(s => getStrokePlayLength(s));
-    const totalLength = lengths.reduce((a, b) => a + b, 0);
-    if (totalLength === 0) {
-      // 零长度步骤（纯填色）：按数量均分
+    if (stepProgress >= 1) { const a = []; for (let i = 0; i < n; i++) a.push(1); return a; }
+    if (stepProgress <= 0) { const a = []; for (let i = 0; i < n; i++) a.push(0); return a; }
+    const lengths = strokes.map(getStrokePlayLength);
+    let total = 0;
+    for (let i = 0; i < lengths.length; i++) total += lengths[i];
+    if (total === 0) {
       const sp = stepProgress * n;
-      return strokes.map((_, i) => Math.max(0, Math.min(1, sp - i)));
+      return strokes.map(function (_, i) { return Math.max(0, Math.min(1, sp - i)); });
     }
-    const target = stepProgress * totalLength;
-    const progresses = new Array(n).fill(0);
+    const target = stepProgress * total;
+    const progresses = new Array(n);
+    for (let i = 0; i < n; i++) progresses[i] = 0;
     let acc = 0;
     for (let i = 0; i < n; i++) {
       if (acc + lengths[i] >= target) {
@@ -565,22 +445,18 @@ Page({
     return progresses;
   },
 
-  // 绘制用户笔迹（画布 CSS 像素坐标，与详情页 drawUserStroke 同逻辑）。
-  // progress<1 时按弧长截断生长；颜色/宽度/画笔类型来自用户绘制时的选择。
   drawUserStroke(ctx, stroke, progress) {
     const points = stroke.points;
     if (!points || points.length < 2) return;
     const color = stroke.color || '#000000';
     const width = stroke.width || 4;
     const type = stroke.type || 'pen';
-
-    // 生长进度 -> 截取点列（与 drawStroke 相同的长度插值）
     let target = points;
     if (progress < 1) {
       if (progress <= 0) return;
-      const totalLength = this.getStrokeLength(points);
-      if (totalLength === 0) return;
-      const targetLength = progress * totalLength;
+      const total = this.getStrokeLength(points);
+      if (total === 0) return;
+      const targetLength = progress * total;
       target = [points[0]];
       let acc = 0;
       for (let i = 1; i < points.length; i++) {
@@ -596,10 +472,8 @@ Page({
         acc += seg;
       }
     }
-
     ctx.save();
     ctx.beginPath();
-    // 平滑：中点二次贝塞尔（与详情页 drawUserStroke 同算法，回放/录制画面一致）
     ctx.moveTo(target[0][0], target[0][1]);
     if (target.length === 2) {
       ctx.lineTo(target[1][0], target[1][1]);
@@ -614,43 +488,38 @@ Page({
     }
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-
     if (type === 'pencil') {
       ctx.strokeStyle = color;
       ctx.lineWidth = width;
       ctx.setLineDash([width, width / 2]);
       ctx.globalAlpha = 0.7;
       ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.globalAlpha = 1;
     } else if (type === 'marker') {
       ctx.strokeStyle = color;
       ctx.lineWidth = width * 2;
       ctx.globalAlpha = 0.4;
       ctx.stroke();
-      ctx.globalAlpha = 1;
     } else if (type === 'brush') {
-      // 毛笔：沿笔迹由淡入浓（与详情页同逻辑：按段插值透明度，淡浓跟着手走）
       ctx.strokeStyle = color;
       ctx.lineWidth = width * 1.5;
       const n = target.length;
-      const mid = (i, j) => [(target[i][0] + target[j][0]) / 2, (target[i][1] + target[j][1]) / 2];
       for (let i = 0; i < n - 1; i++) {
         const t = n > 2 ? i / (n - 2) : 1;
         ctx.beginPath();
-        const from = i === 0 ? target[0] : mid(i - 1, i);
-        const to = i === n - 2 ? target[n - 1] : mid(i, i + 1);
         if (i === 0) {
-          ctx.moveTo(from[0], from[1]);
-          ctx.lineTo(to[0], to[1]);
+          ctx.moveTo(target[0][0], target[0][1]);
+          ctx.lineTo(target[1][0], target[1][1]);
         } else {
-          ctx.moveTo(from[0], from[1]);
-          ctx.quadraticCurveTo(target[i][0], target[i][1], to[0], to[1]);
+          const midPrevX = (target[i - 1][0] + target[i][0]) / 2;
+          const midPrevY = (target[i - 1][1] + target[i][1]) / 2;
+          const midNextX = (i < n - 1) ? (target[i][0] + target[i + 1][0]) / 2 : target[n - 1][0];
+          const midNextY = (i < n - 1) ? (target[i][1] + target[i + 1][1]) / 2 : target[n - 1][1];
+          ctx.moveTo(midPrevX, midPrevY);
+          ctx.quadraticCurveTo(target[i][0], target[i][1], midNextX, midNextY);
         }
         ctx.globalAlpha = 0.6 * (0.25 + 0.75 * t);
         ctx.stroke();
       }
-      ctx.globalAlpha = 1;
     } else {
       ctx.strokeStyle = color;
       ctx.lineWidth = width;
@@ -659,115 +528,40 @@ Page({
     ctx.restore();
   },
 
-  // 用户内容回放（phase 2）：与 startPlay 同速度的 50ms 定时器。
-  // 按时间序逐条回放：笔画按弧长匀速生长；填充直接填入（无生长动画，当帧出现）。
-  // restart=true 时从头开始（结束后重播）；不传则从当前进度续播（暂停后恢复）。
-  startUserPlayback(restart) {
-    if (restart) {
-      this.userIndex = 0;
-      this.userProgress = 0;
-    }
-    this._phase = 'user';
-    this.setData({ phaseText: '你的作品' });
-
-    const speed = this.data.speed;
-    const actions = this.userActions;
-    // 注意用页面方法 this.getStrokeLength(points)（参数是点列）；
-    // 模块级 getStrokeLength(stroke) 参数是笔画对象，别混用。填充没有长度，记 0。
-    const lens = actions.map(a => a.kind === 'stroke' ? this.getStrokeLength(a.stroke.points || []) : 0);
-    const pixelsPerInterval = (config.BASE_PLAY_PIXELS_PER_SECOND * speed) * (50 / 1000);
-
-    this.playTimer = setInterval(() => {
-      // 连续多条填充在同一帧内直接出现（填充无动画，不占时长）
-      while (this.userIndex < actions.length && actions[this.userIndex].kind === 'fill') {
-        this.userIndex += 1;
-      }
-
-      if (this.userIndex >= actions.length) {
-        // 全部回放完成
-        this._phase = 'done';
-        this.setData({ playing: false, phaseText: '' });
-        clearInterval(this.playTimer);
-        this.playTimer = null;
-        this.drawOutlineLayer();
-        return;
-      }
-
-      // 当前是笔画：按弧长生长
-      const len = lens[this.userIndex] || 1;
-      this.userProgress += pixelsPerInterval / len;
-
-      if (this.userProgress >= 1) {
-        this.userIndex += 1;
-        this.userProgress = 0;
-        if (this.userIndex >= actions.length) {
-          this.drawOutlineLayer();
-          return; // 下一 tick 收尾
-        }
-      }
-      this.drawOutlineLayer();
-    }, 50);
-  },
-
-  // 播放逻辑与详情页一致：按步骤笔画长度匀速绘制。
-  // 放映回放模式下图案只播到 _patternEndStep（详情页当时播到的步）即衔接用户内容，
-  // 不提前露出未播步骤；普通模式无上限。
   startPlay() {
-    const { speed, drawing, totalSteps } = this.data;
-    // 图案播放上限：放映=detail 当时的步骤，普通模式=最后一步
+    const speed = this.data.speed;
+    const drawing = this.data.drawing;
+    const totalSteps = this.data.totalSteps;
     const endStep = this._patternEndStep != null
       ? Math.min(this._patternEndStep, totalSteps - 1)
       : totalSteps - 1;
+    const stepLengths = drawing.steps.map(getStepLength);
+    const interval = 50;
+    const base = (config.BASE_PLAY_PIXELS_PER_SECOND || 100) * speed * (interval / 1000);
 
-    // 计算所有步骤的总长度
-    const stepLengths = drawing.steps.map(step => getStepLength(step));
-
-    // 基础速度：与 web 端同值（1x = config.BASE_PLAY_PIXELS_PER_SECOND 单位/秒，原 100→300）
-    const basePixelsPerSecond = config.BASE_PLAY_PIXELS_PER_SECOND;
-    const interval = 50; // 50ms 间隔
-    const pixelsPerInterval = (basePixelsPerSecond * speed) * (interval / 1000);
-
+    if (this.playTimer) clearInterval(this.playTimer);
     this.playTimer = setInterval(() => {
-      const { currentStep, progress } = this.data;
-      const currentStepLength = stepLengths[currentStep] || 1;
-      const patternTotal = endStep + 1; // 只播已播放的步骤，进度按这些步骤归一化
+      const cur = this.data.currentStep;
+      const pr = this.data.progress;
+      const len = stepLengths[cur] || 1;
 
-      if (progress < 1) {
-        // 根据当前步骤长度计算进度增量
-        const progressIncrement = pixelsPerInterval / currentStepLength;
-        const newProgress = progress + progressIncrement;
-
-        if (newProgress >= 1) {
-          // 当前步骤完成
-          if (currentStep < endStep) {
-            this.setData({
-              currentStep: currentStep + 1,
-              progress: 0,
-              globalProgress: (currentStep + 1) / patternTotal
-            });
+      if (pr < 1) {
+        const np = pr + base / len;
+        if (np >= 1) {
+          if (cur < endStep) {
+            this.setData({ currentStep: cur + 1, progress: 0, globalProgress: (cur + 1) / (endStep + 1) });
           } else {
-            // 已播放步骤全部完成（停在放映上限步）
-            this.setData({
-              progress: 1,
-              globalProgress: 1
-            });
+            this.setData({ progress: 1, globalProgress: 1 });
           }
         } else {
-          // 计算全局进度：已完成步骤 + 当前步骤进度（只算已播放的步骤）
-          const globalProgress = (currentStep + newProgress) / patternTotal;
-          this.setData({ progress: newProgress, globalProgress });
+          this.setData({ progress: np, globalProgress: (cur + np) / (endStep + 1) });
         }
         this.drawOutlineLayer();
-      } else if (currentStep < endStep) {
-        this.setData({
-          currentStep: currentStep + 1,
-          progress: 0,
-          globalProgress: (currentStep + 1) / patternTotal
-        });
+      } else if (cur < endStep) {
+        this.setData({ currentStep: cur + 1, progress: 0, globalProgress: (cur + 1) / (endStep + 1) });
         this.drawOutlineLayer();
       } else {
-        // 图案播完（到放映上限）：有用户内容则衔接回放，否则结束
-        if (this.data.hasUserStrokes) {
+        if (this.userActions.length > 0) {
           clearInterval(this.playTimer);
           this.playTimer = null;
           this.setData({ playing: true });
@@ -781,36 +575,112 @@ Page({
     }, interval);
   },
 
-  // 分享给朋友：封面用图案封面图，跳回展示页
-  onShareAppMessage() {
-    const { drawing } = this.data;
-    const drawingId = this.drawingId || '';
-    return {
-      title: drawing ? `我发现一个宝藏小程序 Step Draw，一起来看${drawing.name}怎么画！` : '我发现一个宝藏小程序 Step Draw，一起来看${drawing.name}怎么画吧',
-      // id 含多级路径（如 quickdraw/cat/xxx），必须整体编码，否则微信分享会按 / 截断
-      path: `/pages/show/show?id=${encodeURIComponent(drawingId)}`,
-      imageUrl: drawing && drawing.thumbnail ? config.getAssetUrl(drawing.thumbnail) : undefined
-    };
+  startUserPlayback(restart) {
+    if (restart) { this.userIndex = 0; this.userProgress = 0; }
+    this._phase = 'user';
+    this.setData({ phaseText: '你的作品' });
+
+    const actions = this.userActions;
+    const lens = actions.map(function (a) {
+      return a.kind === 'stroke' ? getStrokeLength(a.stroke.points || []) : 0;
+    });
+    const base = (config.BASE_PLAY_PIXELS_PER_SECOND || 100) * this.data.speed * (50 / 1000);
+
+    if (this.playTimer) clearInterval(this.playTimer);
+    this.playTimer = setInterval(() => {
+      while (this.userIndex < actions.length && actions[this.userIndex].kind === 'fill') {
+        this.userIndex += 1;
+      }
+      if (this.userIndex >= actions.length) {
+        this._phase = 'done';
+        this.setData({ playing: false, phaseText: '' });
+        clearInterval(this.playTimer);
+        this.playTimer = null;
+        this.drawOutlineLayer();
+        return;
+      }
+      const len = lens[this.userIndex] || 1;
+      this.userProgress += base / len;
+      if (this.userProgress >= 1) {
+        this.userIndex += 1;
+        this.userProgress = 0;
+      }
+      this.drawOutlineLayer();
+    }, 50);
   },
 
-  // 分享到朋友圈（与分享朋友圈要求一致：带封面图）
-  onShareTimeline() {
-    const { drawing } = this.data;
-    const drawingId = this.drawingId || '';
-    return {
-      title: drawing ? `我发现一个宝藏小程序 Step Draw，一起来看${drawing.name}怎么画！` : '我发现一个宝藏小程序 Step Draw，一起来看${drawing.name}怎么画吧',
-      query: `id=${encodeURIComponent(drawingId)}`,
-      imageUrl: drawing && drawing.thumbnail ? config.getAssetUrl(drawing.thumbnail) : undefined
-    };
+  togglePlay() {
+    const playing = this.data.playing;
+    const endStep = this._patternEndStep != null
+      ? Math.min(this._patternEndStep, this.data.totalSteps - 1)
+      : this.data.totalSteps - 1;
+
+    if (this._phase === 'user') {
+      if (playing) {
+        if (this.playTimer) clearInterval(this.playTimer);
+        this.playTimer = null;
+        this.setData({ playing: false });
+      } else {
+        this.startUserPlayback(false);
+        this.setData({ playing: true });
+      }
+      return;
+    }
+
+    if (playing) {
+      if (this.playTimer) clearInterval(this.playTimer);
+      this.playTimer = null;
+      this.setData({ playing: false });
+    } else if (this.data.currentStep >= endStep && this.data.progress >= 1) {
+      if (this.data.hasUserStrokes) {
+        this.userIndex = 0;
+        this.userProgress = 0;
+        this._fillTintCache = {};
+        this.startUserPlayback(true);
+        this.setData({ playing: true });
+      } else {
+        this.replayFromStart();
+      }
+    } else {
+      this.startPlay();
+      this.setData({ playing: true });
+    }
   },
 
-  // 倍速切换：左下角悬浮按钮点击，按档位轮询。播放/用户回放的定时器启动时读取 speed，
-  // 所以"正在播放时切换"需要重启定时器才生效（同详情页 onToggleLoop 的处理）；
-  // 暂停时只改 data，下次播放按新速度。录制进行中的速度在 startRecording 里已锁住（_recSpeed），
-  // 切速度不影响正在录的视频。
-  SPEEDS: config.PLAY_SPEED_STEPS,
+  replayFromStart() {
+    if (this.playTimer) { clearInterval(this.playTimer); this.playTimer = null; }
+    this._fillTintCache = {};
+    this.userIndex = 0;
+    this.userProgress = 0;
+    this._phase = 'pattern';
+    this._doneKey = null;
+    this.setData({
+      currentStep: 0, progress: 0, globalProgress: 0,
+      phaseText: '', showOutline: false, playing: true
+    });
+    this.drawOutlineLayer();
+    this.startPlay();
+  },
+
+  onCanvasTap() {
+    if (this._recording || this._recordStarting) return;
+    if (this._tapTimer) {
+      clearTimeout(this._tapTimer);
+      this._tapTimer = null;
+      this.setData({ showOutline: !this.data.showOutline }, () => this.drawOutlineLayer());
+      return;
+    }
+    this._tapTimer = setTimeout(() => {
+      this._tapTimer = null;
+      this.togglePlay();
+    }, 300);
+  },
+
+  // 倍速：读 config.PLAY_SPEED_STEPS，config 没配时兜底含 5 倍
   onSpeedTap() {
-    const speeds = this.SPEEDS;
+    const speeds = (config.PLAY_SPEED_STEPS && config.PLAY_SPEED_STEPS.length)
+      ? config.PLAY_SPEED_STEPS
+      : [0.5, 1, 1.5, 2, 3, 5];
     const idx = speeds.indexOf(this.data.speed);
     const next = speeds[(idx + 1) % speeds.length];
     this.setData({ speed: next });
@@ -822,13 +692,10 @@ Page({
     }
   },
 
-  // 填色开关：是否播放填色步骤。切换后步长（填色步骤是否计 0）与缓存都变：
-  // 正在播放则按新步长重启定时器（同 onSpeedTap 的处理）；drawOutlineLayer 里
-  // key 含 playFills 会自动重建 doneCache/outlineCache。录制进行中的步长在
-  // startRecording 里已算好（_rec.stepLengths），切开关不影响正在录的视频。
   onTogglePlayFills() {
-    if (this._recording || this._recordStarting) return; // 录制中忽略（与倍速切换同口径）
+    if (this._recording || this._recordStarting) return;
     this.setData({ playFills: !this.data.playFills });
+    this._doneKey = null;
     this.drawOutlineLayer();
     if (this.data.playing) {
       if (this.playTimer) { clearInterval(this.playTimer); this.playTimer = null; }
@@ -837,208 +704,181 @@ Page({
     }
   },
 
-  // ========== 录制：右下角悬浮按钮（长按画布唤出，点按钮才开始） ==========
-  // 长按不再直接开始录制：只把录制按钮显示出来（右下角），用户点它才走下面的
-  // startRecording 全流程（确认弹窗 -> 离屏渲染循环 -> 存相册）。录制中再点 = 取消。
-  async onRecordTap() {
-    // 录制中/启动中再点 = 取消（丢弃不存）
-    if (this._recording || this._recordStarting) {
-      this._stopRecording(true);
-      return;
-    }
-    if (!this.data.drawing || !this.canvasesReady) return;
-    if (typeof wx.createMediaRecorder !== 'function' || !wx.createOffscreenCanvas) {
-      wx.showModal({
-        title: '提示',
-        content: '当前微信版本较低，暂不支持保存视频',
-        showCancel: false
-      });
-      return;
-    }
-    let result;
-    try {
-      result = await this.buildRecordMirror();
-    } catch (e) {
-      console.warn('创建录制画布异常', e);
-      result = { ok: false, reason: '创建录制画布异常：' + (e && e.message || e) };
-    }
-    if (!result.ok) {
-      console.warn('[record] 录制画布创建失败：' + result.reason);
-      wx.showModal({
-        title: '提示',
-        content: '无法初始化录制：' + result.reason,
-        showCancel: false
-      });
-      return;
-    }
-    const mirror = result.mirror;
-    wx.showModal({
-      title: '保存视频',
-      content: '是否把这段播放保存为视频到相册？（约 ' + this.estimatePlaybackDuration() + ' 秒）',
-      confirmText: '保存',
-      cancelText: '取消',
-      success: (m) => {
-        if (m.confirm) {
-          this.startRecording(mirror);
-        } else {
-          this.releaseRecordMirror(mirror);
-        }
-      }
-    });
-  },
-
-  // 长按画布：唤出右下角录制按钮（不再直接开始录制）。
-  // 录制按钮常显后长按可再次触发（无操作不改变显隐）；录制中长按 = 取消（同点按钮）。
   onCanvasLongPress() {
-    if (this._recording || this._recordStarting) {
-      this._stopRecording(true);
-      return;
-    }
+    if (this._recording || this._recordStarting) { this._stopRecording(true); return; }
     this.setData({ showRecordBtn: true });
   },
 
-  // 页面下拉 = 重新播放（从头开始：图案 + 用户作品）。录制走右下角悬浮按钮（长按画布唤出）。
   onPullDownRefresh() {
     wx.stopPullDownRefresh();
-    // 录制中：重播会和录制抢场景画布，忽略（取消请点右下角按钮）
     if (this._recording || this._recordStarting) return;
-    if (!this.data.drawing || !this.canvasesReady) {
-      return;
-    }
+    if (!this.data.drawing || !this.canvasesReady) return;
     this.replayFromStart();
   },
 
-  // 从头重新播放（下拉触发）。复位播放与用户回放状态，清掉进行中的定时器再开播。
-  replayFromStart() {
-    if (this.playTimer) {
-      clearInterval(this.playTimer);
-      this.playTimer = null;
-    }
-    this._fillTintCache = {};
-    this.userIndex = 0;
-    this.userProgress = 0;
-    this._phase = 'pattern';
-    this._doneKey = null;
-    this.setData({
-      currentStep: 0,
-      progress: 0,
-      globalProgress: 0,
-      phaseText: '',
-      showOutline: false,
-      playing: true
-    });
-    this.drawOutlineLayer();
-    this.startPlay();
-  },
+  /* ==================== 录制：2D 场景 → WebGL 镜像 ==================== */
 
-  // 创建录制画布：正方形【离屏 2D canvas】（wx.createOffscreenCanvas({type:'2d'})）。
-  // 边长 recSize = min(画布宽, 画布高) —— 正是可见页里图案所在的"正方形"边长（getTransform
-  // 用同一公式把图案限制在以 min(W,H) 为边长的居中正方形内）。所以录制画布 = 图案完整区域，
-  // 去掉可见页的上下留白，内容天然居中、最大化（用户诉求：正方形画布、内容居中最大化）。
-  // 为什么是 2D 离屏而不是离屏 WebGL 镜像（旧架构）：旧架构把 2D 场景经 texImage2D 传成
-  // WebGL 纹理供录制器采，start() 后 drawing buffer 静默冻结 -> 录出全黑（实机已排除）。
-  // 2D 离屏画布位图永远新鲜（直接路径/drawImage 绘制），录制器采到的一定是刚画上去的内容，
-  // 且 createMediaRecorder 对离屏 2D canvas 的采样与页面内可见 canvas 同机制（都读 canvas 位图）。
-  // 用户内容对齐：可见画布(W×H) 与录制正方形(recSize×recSize) 原点都朝左上角对齐，图案在
-  // 两者中都以 recSize 为边长居中 -> 平移量 (0, (H-recSize)/2) 把可见坐标系原样搬进正方形
-  // （横屏/宽屏 W>H 时图案左右也有留白，平移量含 (W-recSize)/2）。录制帧统一先 setTransform
-  // 平移再按可见坐标绘制，图案与用户笔画/填充严格对齐（见 _renderRecordFrame）。
-  // 返回 {ok, mirror, reason}：失败带具体原因，调用方如实上报（不笼统说"不支持"）。
   buildRecordMirror() {
-    const w = this.canvasWidth, h = this.canvasHeight;
+    const w = this.canvasWidth;
+    const h = this.canvasHeight;
     if (!w || !h) return { ok: false, reason: '画布尺寸未就绪' };
     const recSize = Math.floor(Math.min(w, h));
 
-    let recCanvas;
+    // 1) 2D 场景画布（绘制逻辑完全不变）
+    let sceneCanvas = null;
     try {
-      recCanvas = wx.createOffscreenCanvas({ type: '2d', width: recSize, height: recSize });
+      sceneCanvas = wx.createOffscreenCanvas({ type: '2d', width: recSize, height: recSize });
+      sceneCanvas.width = recSize;
+      sceneCanvas.height = recSize;
     } catch (e) {
-      console.warn('[record] createOffscreenCanvas(2d) 异常', e);
-      return { ok: false, reason: '创建离屏画布失败' };
+      return { ok: false, reason: '创建2D画布异常：' + ((e && e.message) || e) };
     }
-    if (!recCanvas) return { ok: false, reason: '创建离屏画布失败' };
-    // 显式锁定位图尺寸（个别基础库 options 里的宽高可能没被采纳），避免尺寸偏差
-    recCanvas.width = recSize;
-    recCanvas.height = recSize;
-    let ctx;
-    try {
-      ctx = recCanvas.getContext('2d');
-    } catch (e) {
-      console.warn('[record] getContext(2d) 异常', e);
-      ctx = null;
-    }
-    if (!ctx) return { ok: false, reason: '2D 上下文创建失败' };
+    if (!sceneCanvas) return { ok: false, reason: '创建2D画布返回空' };
 
-    // 可见(W×H) -> 录制正方形(recSize×recSize) 的平移量：把四周留白平掉，图案/用户内容居中
+    let sceneCtx = null;
+    try { sceneCtx = sceneCanvas.getContext('2d'); } catch (e) { sceneCtx = null; }
+    if (!sceneCtx) return { ok: false, reason: '2D上下文创建失败' };
+
+    // 2) WebGL 录制画布：必须走旧版签名，绝不能传 {type:'2d'}
+    let glCanvas = null;
+    try {
+      glCanvas = wx.createOffscreenCanvas(recSize, recSize);
+      glCanvas.width = recSize;
+      glCanvas.height = recSize;
+    } catch (e) {
+      return { ok: false, reason: '创建WebGL画布异常：' + ((e && e.message) || e) };
+    }
+    if (!glCanvas) return { ok: false, reason: 'createOffscreenCanvas 返回空（真机/基础库不支持）' };
+
+    let gl = null;
+    try {
+      gl = glCanvas.getContext('webgl', { preserveDrawingBuffer: true, alpha: false, antialias: false })
+        || glCanvas.getContext('experimental-webgl', { preserveDrawingBuffer: true, alpha: false });
+    } catch (e) { gl = null; }
+    if (!gl) return { ok: false, reason: 'WebGL上下文创建失败（请用真机+最新微信）' };
+
+    const VS = 'attribute vec2 aPos; varying vec2 vUV;'
+      + 'void main(){ vUV = aPos*0.5+0.5; vUV.y = 1.0-vUV.y; gl_Position=vec4(aPos,0.0,1.0); }';
+    const FS = 'precision mediump float; varying vec2 vUV; uniform sampler2D uTex;'
+      + 'void main(){ gl_FragColor = texture2D(uTex, vUV); }';
+
+    function compile(glCtx, type, src) {
+      const s = glCtx.createShader(type);
+      glCtx.shaderSource(s, src);
+      glCtx.compileShader(s);
+      if (!glCtx.getShaderParameter(s, glCtx.COMPILE_STATUS)) {
+        throw new Error('shader编译失败：' + glCtx.getShaderInfoLog(s));
+      }
+      return s;
+    }
+
+    let program = null, tex = null, posBuf = null;
+    try {
+      program = gl.createProgram();
+      gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, VS));
+      gl.attachShader(program, compile(gl, gl.FRAGMENT_SHADER, FS));
+      gl.linkProgram(program);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        throw new Error('program链接失败：' + gl.getProgramInfoLog(program));
+      }
+      tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      posBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+        -1, -1, 1, -1, -1, 1,
+        -1, 1, 1, -1, 1, 1
+      ]), gl.STATIC_DRAW);
+      gl.clearColor(1, 1, 1, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    } catch (e) {
+      return { ok: false, reason: 'WebGL资源初始化失败：' + ((e && e.message) || e) };
+    }
+
     this._recShiftX = (w - recSize) / 2;
     this._recShiftY = (h - recSize) / 2;
-    console.log('[record] 正方形离屏 2D 录制 size=' + recSize +
-      ' shift=(' + this._recShiftX + ',' + this._recShiftY + ')');
 
     return {
       ok: true,
       mirror: {
-        canvas: recCanvas,
-        sceneCanvas: recCanvas,
-        sceneCtx: ctx,
-        gl: null,           // 2D 直录：无 WebGL 纹理上传（旧架构全黑的病根已移除）
+        canvas: glCanvas,
+        gl: gl,
+        program: program,
+        tex: tex,
+        posBuf: posBuf,
+        sceneCanvas: sceneCanvas,
+        sceneCtx: sceneCtx,
         width: recSize,
         height: recSize
       }
     };
   },
 
-  // 把模拟进度合成到【正方形离屏 2D 画布】（sceneCtx）。每帧只做"3 张增量层
-  // drawImage + 最多 1 笔生长笔画"，不重画已完成内容。
-  // 关键：所有场景内容（增量层 / 图案笔画 / 用户笔画）都是按【可见画布 W×H 坐标系】
-  // 画在层上的（getTransform 把图案以 min(W,H) 为边长居中放进 W×H）。录制画布是
-  // recSize×recSize 的正方形（recSize=min(W,H)），所以要先把基准变换平移到
-  // (-shiftX,-shiftY)，把可见画布居中那块正方形"裁"进录制画布原点 —— 图案/用户内容
-  // 即严格对齐且居中最大化（横竖屏都对：横屏 W>H 时 shiftX>0 也平掉左右留白）。
-  // 层次（由下至上）：fillLayer(白底+填充) -> lineLayer(已完成图案步骤)
-  //   -> 生长中的图案笔画 -> userLayer(用户笔画)
+  _blitSceneToGL() {
+    const m = this._recordMirror;
+    if (!m || !m.gl) return;
+    const gl = m.gl;
+    gl.bindTexture(gl.TEXTURE_2D, m.tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, m.sceneCanvas);
+    gl.useProgram(m.program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, m.posBuf);
+    const loc = gl.getAttribLocation(m.program, 'aPos');
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    gl.uniform1i(gl.getUniformLocation(m.program, 'uTex'), 0);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, m.tex);
+    gl.disable(gl.BLEND);
+    gl.viewport(0, 0, m.width, m.height);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.finish();
+  },
+
   _renderRecordFrame(sim) {
     const m = this._recordMirror;
     if (!m || !m.sceneCtx || !this.data.drawing) return;
     const ctx = m.sceneCtx;
-    const w = m.width, h = m.height;
+    const w = m.width;
+    const h = m.height;
     const drawing = this.data.drawing;
 
-    // 基准变换：平移到正方形录制画布，平掉可见画布四周留白（居中裁剪，见方法注释）
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+
     ctx.setTransform(1, 0, 0, 1, -this._recShiftX, -this._recShiftY);
-    // 白底 + 已到达的填充（填充垫在图案线之下，涂色本效果）
     ctx.drawImage(sim.fillLayer, 0, 0);
-    // 已完成的图案步骤
     ctx.drawImage(sim.lineLayer, 0, 0);
 
-    // 当前生长中的图案笔画（唯一每帧重画的部分）。进度映射与可见播放同款
-    // （_stepStrokeProgresses，按笔画长度，填色步骤记 0）：stepProgress = 该步内已推进
-    // 像素 / 该步长度（零长度填色步骤视为已到 1 -> 整块出现），保证录制画面 = 屏幕所见。
-    const { scale, offsetX, offsetY } = this.getTransform();
+    const t = this.getTransform();
     if (sim.phase === 'pattern' && sim.step <= sim.endStep) {
       const st = drawing.steps[sim.step];
-      if (st && st.strokes.length > 0) {
+      if (st && st.strokes && st.strokes.length > 0) {
         const strokes = st.strokes;
-        const stepLen = sim.stepLengths[sim.step];
-        const stepProgress = stepLen > 0 ? Math.min(sim.stepPx / stepLen, 1) : 1;
-        const progresses = this._stepStrokeProgresses(strokes, stepProgress);
+        const stepLen = sim.stepLengths[sim.step] || 0;
+        const sp = stepLen > 0 ? Math.min(sim.stepPx / stepLen, 1) : 1;
+        const progresses = this._stepStrokeProgresses(strokes, sp);
         ctx.save();
-        ctx.translate(offsetX, offsetY);
-        ctx.scale(scale, scale);
+        ctx.translate(t.offsetX, t.offsetY);
+        ctx.scale(t.scale, t.scale);
         for (let i = 0; i < strokes.length; i++) {
           const s = strokes[i];
           const p = progresses[i];
           if (isPatternFillStroke(s)) {
-            if (p >= 1) this.drawStroke(ctx, s, 1, '#000', false, scale);
+            if (p >= 1) this.drawStroke(ctx, s, 1, '#000', false, t.scale);
             continue;
           }
           if (p <= 0) continue;
-          this.drawStroke(ctx, s, p, p < 1 ? config.PLAY_STROKE_COLOR : '#000', p < 1, scale);
+          this.drawStroke(ctx, s, p, p < 1 ? config.PLAY_STROKE_COLOR : '#000', p < 1, t.scale);
         }
         ctx.restore();
       }
     }
-    // 用户笔画（图案线之上）：userLayer 已完成 + 当前生长的一笔
     if (sim.phase === 'user') {
       ctx.drawImage(sim.userLayer, 0, 0);
       const cur = this.userActions[sim.uIndex];
@@ -1046,126 +886,77 @@ Page({
         this.drawUserStroke(ctx, cur.stroke, sim.uProgress);
       }
     }
+    this._blitSceneToGL();
   },
 
-  // 诊断用：采样场景画布（录制器采的就是这张 2D 画布）算位图指纹。
-  // 画面在动则逐帧变化、停住则不变。2D 直录没有 WebGL 纹理上传，录制器直接读画布
-  // 位图，所以"场景指纹在动"即"录制器采到在动"，无需再单独 readPixels 读 WebGL。
-  // 步长 32=每 8 像素一点采样，细线条也能采到；节流 500ms 防止与日志窗口 1s 相位锁死。
   _captureRecordFrame() {
     const m = this._recordMirror;
     if (!m || !m.sceneCtx) return 0;
-    const now = Date.now();
-    if (m._lastFpAt && now - m._lastFpAt < 500) return m._lastFp || 0;
     try {
       const img = m.sceneCtx.getImageData(0, 0, m.width, m.height);
       const px = img.data;
       let fp = 0;
-      for (let i = 0; i < px.length; i += 32) fp = (Math.imul(fp, 31) + px[i]) | 0;
-      m._lastFp = fp;
-      m._lastFpAt = now;
+      for (let i = 0; i < px.length; i += 64) fp = (Math.imul(fp, 31) + px[i]) | 0;
       return fp;
     } catch (e) {
       return 0;
     }
   },
 
-  // 诊断日志：每秒汇总一次——抓帧数 + 场景指纹 + 模拟进度。
-  //   场景在动 & 进度在推进   -> 正常，视频应完整
-  //   场景【停滞】& 进度在推进 -> 场景没画上去（renderTick/_renderRecordFrame 问题）
-  //   进度停滞                  -> 模拟推进问题（_renderTick）
-  _logRecordFrame(fp) {
-    const now = Date.now();
-    let cur = this._recLog;
-    if (!cur || now - cur.at >= 1000) {
-      if (cur && this._rec) {
-        const sim = this._rec;
-        const scene = (cur.changed ? '在动' : '【停滞】');
-        console.log(
-          '[record] 上1s ' + cur.count + '帧, 场景' + scene +
-          ' | ' + sim.phase + ' step=' + sim.step +
-          (sim.phase === 'pattern'
-            ? ' 进度' + (sim.stepPx / (sim.stepLengths[sim.step] || 1)).toFixed(2)
-            : ' uIndex=' + sim.uIndex)
-        );
-      }
-      // 建新窗口：场景指纹以本次 fp 起步
-      this._recLog = { at: now, count: 0, lastFp: fp, changed: false };
-    }
-    cur = this._recLog;
-    if (cur.lastFp !== null && fp !== cur.lastFp) cur.changed = true;
-    cur.lastFp = fp;
-    cur.count += 1;
-  },
-
-  // 驱动录制器捕获一帧，返回 Promise<boolean>（false = 失败，调用方据此终止）。
-  // 手动模式（fps:0）下 requestFrame() 是同步方法：直接把当前 Canvas 画面写进视频帧，
-  // 不做节流——节流（20fps）由渲染循环的帧间隔保证。抛出异常才算失败。
   _requestFrame() {
     const r = this._recorder;
     if (!r || typeof r.requestFrame !== 'function') return Promise.resolve(false);
-    try {
-      r.requestFrame();
-      return Promise.resolve(true);
-    } catch (e) {
-      console.warn('[record] requestFrame 异常', e);
-      return Promise.resolve(false);
-    }
+    try { r.requestFrame(); return Promise.resolve(true); }
+    catch (e) { console.warn('[rec] requestFrame异常', e); return Promise.resolve(false); }
   },
 
-  // 启动录制器（兼容低版本）：基础库 ≥2.16.1 的 start() 返回 Promise；
-  // 更早版本没有 Promise，用文档给的 on('start') 兼容写法。3s 超时兜底，防止未知事件挂死。
   _mediaRecorderStart(recorder) {
-    const p = recorder.start();
+    // 关键防御：recorder 为空时绝不调 .start()
+    if (!recorder || typeof recorder.start !== 'function') {
+      return Promise.reject(new Error('MediaRecorder 创建为空（画布必须是 WebGL，且需真机运行）'));
+    }
+    let p = null;
+    try { p = recorder.start(); } catch (e) { return Promise.reject(e); }
     if (p && typeof p.then === 'function') {
-      return new Promise((resolve, reject) => {
-        const t = setTimeout(() => reject(new Error('start timeout')), 3000);
-        p.then((r) => { clearTimeout(t); resolve(r); }, (e) => { clearTimeout(t); reject(e); });
+      return new Promise(function (resolve, reject) {
+        const timer = setTimeout(function () { reject(new Error('start timeout')); }, 3000);
+        p.then(function (r) { clearTimeout(timer); resolve(r); },
+              function (e) { clearTimeout(timer); reject(e); });
       });
     }
-    return new Promise((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('start timeout')), 3000);
-      const ok = () => { clearTimeout(t); resolve(); };
-      const bad = (e) => { clearTimeout(t); reject(e || new Error('start error')); };
+    return new Promise(function (resolve, reject) {
+      const timer = setTimeout(function () { reject(new Error('start timeout')); }, 3000);
       if (recorder.on) {
-        recorder.on('start', ok);
-        recorder.on('error', bad);
+        recorder.on('start', function () { clearTimeout(timer); resolve(); });
+        recorder.on('error', function (e) { clearTimeout(timer); reject(e || new Error('start error')); });
       } else {
-        // 极端兜底：无事件也无 Promise，直接视为已启动
-        ok();
+        clearTimeout(timer);
+        resolve();
       }
     });
   },
 
-  // 推进渲染模拟：进度按【真实墙钟时间】推进（与可见播放同款速度 BASE × speed），
-  // 而不是按"每帧固定增量"——帧率掉下去（比如复杂图案）也不会让视频变慢/变短，
-  // 录出的播放节奏和页面一致、总时长 = 总像素 ÷ 速度（与估算一致）。
-  // 推进过程中把"完成的部分"烙进增量层，_renderRecordFrame 只做三层合成。
   _renderTick() {
     const sim = this._rec;
     if (!sim || this._recDone) return;
     const now = Date.now();
-    const dt = Math.min((now - this._recLastTick) / 1000, 1); // 夹一下，防切后台回来跳一大截
+    const dt = Math.min((now - (this._recLastTick || now)) / 1000, 1);
     this._recLastTick = now;
-    // 速度与可见播放同公式：BASE_PLAY_PIXELS_PER_SECOND*speed 单位/s，估算时长同口径
-    const px = (config.BASE_PLAY_PIXELS_PER_SECOND * this._recSpeed) * dt;
+    const px = (config.BASE_PLAY_PIXELS_PER_SECOND || 100) * this._recSpeed * dt;
 
     if (sim.phase === 'pattern') {
       sim.stepPx += px;
       while (sim.step <= sim.endStep) {
-        const len = sim.stepLengths[sim.step];
-        const done = len > 0 ? sim.stepPx >= len : true; // 空步骤直接完成
+        const len = sim.stepLengths[sim.step] || 0;
+        const done = len > 0 ? sim.stepPx >= len : true;
         if (!done) break;
         this._commitPatternStep(sim, sim.step);
         sim.stepPx = len > 0 ? sim.stepPx - len : 0;
         sim.step += 1;
       }
       if (sim.step > sim.endStep) {
-        if (this.userActions.length > 0) {
-          sim.phase = 'user'; // 衔接用户内容回放
-        } else {
-          this._finishRecordRender();
-        }
+        if (this.userActions.length > 0) sim.phase = 'user';
+        else this._finishRecordRender();
       }
     } else if (sim.phase === 'user') {
       const actions = this.userActions;
@@ -1173,12 +964,10 @@ Page({
       while (sim.uIndex < actions.length) {
         const a = actions[sim.uIndex];
         if (a.kind === 'fill') {
-          // 填充无动画，当帧出现
           if (a.fill && a.fill.mask) this._commitUserFill(sim, a.fill);
           sim.uIndex += 1;
           continue;
         }
-        // 笔画：按弧长生长
         const len = sim.uLens[sim.uIndex] || 0;
         if (len <= 0) {
           this._commitUserStroke(sim, a.stroke);
@@ -1191,7 +980,6 @@ Page({
           remaining = 0;
           break;
         }
-        // 这一 tick 内画完当前笔画，余量留给下一条
         this._commitUserStroke(sim, a.stroke);
         remaining -= need;
         sim.uIndex += 1;
@@ -1202,20 +990,20 @@ Page({
     this._renderRecordFrame(sim);
   },
 
-  // 把一个已完成的图案步骤烙进 lineLayer（之后不再重画）
   _commitPatternStep(sim, stepIndex) {
     const st = this.data.drawing.steps[stepIndex];
     if (!st || !st.strokes.length) return;
-    const { scale, offsetX, offsetY } = this.getTransform();
+    const t = this.getTransform();
     const ctx = sim.lineLayerCtx;
     ctx.save();
-    ctx.translate(offsetX, offsetY);
-    ctx.scale(scale, scale);
-    for (const stroke of st.strokes) this.drawStroke(ctx, stroke, 1, '#000', false, scale);
+    ctx.translate(t.offsetX, t.offsetY);
+    ctx.scale(t.scale, t.scale);
+    for (let i = 0; i < st.strokes.length; i++) {
+      this.drawStroke(ctx, st.strokes[i], 1, '#000', false, t.scale);
+    }
     ctx.restore();
   },
 
-  // 把一个填充烙进 fillLayer（白底之上、图案线之下）
   _commitUserFill(sim, fill) {
     let tinted = sim.ui[fill.key];
     if (!tinted) {
@@ -1225,209 +1013,200 @@ Page({
     sim.fillLayerCtx.drawImage(tinted, 0, 0);
   },
 
-  // 把一条已画完的用户笔画烙进 userLayer
   _commitUserStroke(sim, stroke) {
     this.drawUserStroke(sim.userLayerCtx, stroke, 1);
   },
 
-  // 渲染模拟到达终点：置 _recDone（状态此时已全部烙进增量层，_renderRecordFrame 自然出定格画面）
-  _finishRecordRender() {
-    this._recDone = true;
-  },
+  _finishRecordRender() { this._recDone = true; },
 
-  // 自包含渲染 + 捕获循环（录制主体）。手动模式（fps:0）下循环自己当"时钟"：
-  //   await requestFrame()  —— 同步捕获当前 2D 画面写进视频帧（不节流）
-  //   render()              —— 推进一帧模拟并把场景画进正方形离屏画布（供下一次捕获）
-  //   补睡到帧间隔          —— 节流在此（20fps），视频时长 = 帧数/20 = 播放时长，不会偏快
-  // 整个循环墙钟超 _recMaxDurSec 强制结束（绝不卡死/无限循环）。
-  // 与可见播放互不影响；取消（_recording=false）时静默退出（_stopRecording 已收尾）。
-  async renderRecordLoop() {
+  renderRecordLoop() {
     const REC_FPS = 20;
     const frameMs = 1000 / REC_FPS;
-    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    const self = this;
     this._recErr = null;
     this._recDone = false;
-    this._recLog = null;
-    let n = 0;
-    const cancelled = () => !this._recording;
+    this._recLastTick = Date.now();
+    const loopStart = Date.now();
 
-    try {
-      // 首帧：白底空场景（避免视频开头黑屏/上一帧残留）
-      this._renderRecordFrame(this._rec);
-      const fp0 = this._captureRecordFrame();
-      this._logRecordFrame(fp0);
+    function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+    function cancelled() { return !self._recording; }
 
-      let last = Date.now();
-      const loopStart = last;
-      // 模拟进度基准对齐到循环真正开始的时刻（startRecording 里隔过 createMediaRecorder+start 的 await）
-      this._recLastTick = last;
-      while (true) {
-        if (cancelled()) return; // 点按钮取消：_stopRecording 已收尾
-        // 安全网：整个循环墙钟超兜底上界就强制结束（正常由渲染播完先 break，这里只兜底）
-        if (Date.now() - loopStart > (this._recMaxDurSec || 600) * 1000) {
-          console.warn('[record] 循环超时，强制结束（可能录制不完整）');
-          break;
-        }
+    return (async function () {
+      try {
+        self._renderRecordFrame(self._rec);
+        let last = Date.now();
+        while (true) {
+          if (cancelled()) return;
+          if (Date.now() - loopStart > (self._recMaxDurSec || 600) * 1000) break;
 
-        // 捕获当前 2D 画面（手动模式：同步写一帧进视频，不节流）
-        const frame = await this._requestFrame();
-        if (cancelled()) return;
-        if (frame === false) { this._recErr = 'requestFrame 失败'; break; }
-        n += 1;
+          const ok = await self._requestFrame();
+          if (cancelled()) return;
+          if (ok === false) { self._recErr = 'requestFrame 失败'; break; }
 
-        // 播放全部渲染完成：再定格捕获几帧让结尾稳定，然后结束
-        if (this._recDone) {
-          for (let hold = 0; hold < 6; hold++) {
-            if (cancelled()) return;
-            if (!(await this._requestFrame())) break;
-            const el = Date.now() - last;
-            if (el < frameMs) await sleep(frameMs - el);
-            last = Date.now();
+          if (self._recDone) {
+            for (let hold = 0; hold < 6; hold++) {
+              if (cancelled()) return;
+              await self._requestFrame();
+              const el = Date.now() - last;
+              if (el < frameMs) await sleep(frameMs - el);
+              last = Date.now();
+            }
+            break;
           }
-          break;
+
+          try {
+            self._renderTick();
+            self._captureRecordFrame();
+          } catch (e) {
+            self._recErr = '渲染失败：' + ((e && e.message) || e);
+            break;
+          }
+
+          const elapsed = Date.now() - last;
+          if (elapsed < frameMs) await sleep(frameMs - elapsed);
+          last = Date.now();
         }
-
-        // 推进一帧模拟并画场景（2D 直录：录制器直接读这张画布位图，无纹理上传）
-        try {
-          this._renderTick();
-          const fp = this._captureRecordFrame();
-          this._logRecordFrame(fp);
-        } catch (e) {
-          console.warn('[record] 渲染一帧失败', e);
-          this._recErr = '渲染失败：' + (e && e.message || e);
-          break;
-        }
-
-        // 帧间隔节流：手动模式下这里就是视频帧率（20fps）的来源
-        const elapsed = Date.now() - last;
-        if (elapsed < frameMs) await sleep(frameMs - elapsed);
-        last = Date.now();
+        if (!self._recording) return;
+        if (self._recErr) self._stopRecording(true);
+        else self._stopRecording(false);
+      } catch (e) {
+        if (!self._recording) return;
+        self._recErr = String((e && e.message) || e);
+        self._stopRecording(true);
       }
-
-      if (cancelled()) return; // 取消路径 _stopRecording 已收尾
-      // 无论成败都要 stop 录制器：成功 -> 存相册；出错 -> 丢弃并释放。
-      // （之前出错时漏了 stop，录制器会空转到 duration 上界、_recording 卡死）
-      if (this._recErr) {
-        console.warn('[record] 录制中止：' + this._recErr);
-        this._stopRecording(true);
-      } else {
-        this._stopRecording(false); // 正常播完 -> 存相册
-      }
-    } catch (e) {
-      console.warn('[record] 渲染循环异常', e);
-      if (!cancelled()) {
-        this._recErr = String(e && e.message || e);
-        this._stopRecording(true); // 异常 -> 丢弃
-      }
-    }
+    })();
   },
 
-  // 释放录制资源（取消 / 失败 / 结束后）。2D 离屏画布无 GL 资源需手动释放（JS 垃圾回收），
-  // 这里只清引用，避免离屏 canvas 长驻内存。
-  releaseRecordMirror(mirror) {
-    // 参数未用时走 this._recordMirror；保留参数签名兼容各调用点
-    void mirror;
+  releaseRecordMirror() {
+    const m = this._recordMirror;
+    if (m && m.gl) {
+      try {
+        if (m.tex) m.gl.deleteTexture(m.tex);
+        if (m.posBuf) m.gl.deleteBuffer(m.posBuf);
+        if (m.program) m.gl.deleteProgram(m.program);
+      } catch (e) { /* ignore */ }
+    }
     this._recordMirror = null;
   },
 
-  // 估算播放总时长（秒）：图案已播部分（100px/基准速度）+ 用户笔画总长，用于弹窗文案。
-  // 与渲染循环用的同一套速度逻辑，所以估算 ≈ 实际录制时长。
   estimatePlaybackDuration() {
-    const { drawing, speed, totalSteps } = this.data;
+    const drawing = this.data.drawing;
+    const totalSteps = this.data.totalSteps;
     const endStep = this._patternEndStep != null
       ? Math.min(this._patternEndStep, totalSteps - 1)
       : totalSteps - 1;
     let px = 0;
-    for (let i = 0; i <= endStep; i++) {
-      px += getStepLength(drawing.steps[i]);
-    }
-    for (const a of this.userActions) {
+    for (let i = 0; i <= endStep; i++) px += getStepLength(drawing.steps[i]);
+    for (let i = 0; i < this.userActions.length; i++) {
+      const a = this.userActions[i];
       if (a.kind === 'stroke') px += this.getStrokeLength(a.stroke.points || []);
     }
-    return Math.max(1, Math.round(px / (config.BASE_PLAY_PIXELS_PER_SECOND * speed)));
+    const spd = (config.BASE_PLAY_PIXELS_PER_SECOND || 100) * this.data.speed;
+    return Math.max(1, Math.round(px / spd));
   },
 
-  // 从头模拟渲染并录制。与可见播放解耦：可见页自己照常播，这里用独立的 _rec 状态从 0 渲染，
-  // 离屏画一帧 -> requestFrame 捕获一帧，直到播完。用户无需盯着看录制过程。
+  async onRecordTap() {
+    if (this._recording || this._recordStarting) { this._stopRecording(true); return; }
+    if (!this.data.drawing || !this.canvasesReady) return;
+
+    if (typeof wx.createMediaRecorder !== 'function') {
+      wx.showModal({ title: '提示', content: '当前微信版本不支持视频录制，请升级微信后重试', showCancel: false });
+      return;
+    }
+    if (!wx.createOffscreenCanvas) {
+      wx.showModal({ title: '提示', content: '当前环境不支持离屏画布，无法录制', showCancel: false });
+      return;
+    }
+
+    let result = null;
+    try { result = this.buildRecordMirror(); }
+    catch (e) { result = { ok: false, reason: '创建录制画布异常：' + ((e && e.message) || e) }; }
+
+    if (!result.ok) {
+      console.warn('[rec] ' + result.reason);
+      wx.showModal({ title: '提示', content: '无法初始化录制：' + result.reason, showCancel: false });
+      return;
+    }
+
+    const mirror = result.mirror;
+    const self = this;
+    wx.showModal({
+      title: '保存视频',
+      content: '是否把这段播放保存为视频到相册？（约 ' + this.estimatePlaybackDuration() + ' 秒）',
+      confirmText: '保存',
+      cancelText: '取消',
+      success: function (m) {
+        if (m.confirm) self.startRecording(mirror);
+        else self.releaseRecordMirror();
+      }
+    });
+  },
+
   async startRecording(mirror) {
     if (this._recording || this._recordStarting || !mirror) return;
     this._recordStarting = true;
     this._recordMirror = mirror;
 
-    // 构建渲染模拟状态：与可见播放同款速度（BASE_PLAY_PIXELS_PER_SECOND × speed），但独立推进。
-    // 进度按"真实墙钟时间"推进（见 _renderTick），帧率掉下去也不会让视频变慢/变短。
-    const { drawing, totalSteps } = this.data;
+    const drawing = this.data.drawing;
+    const totalSteps = this.data.totalSteps;
     const endStep = this._patternEndStep != null
       ? Math.min(this._patternEndStep, totalSteps - 1)
       : totalSteps - 1;
-    const stepLengths = drawing.steps.map(step => getStepLength(step));
-    const uLens = this.userActions.map(a => a.kind === 'stroke' ? this.getStrokeLength(a.stroke.points || []) : 0);
-    // 增量层：fillLayer=白底+已到达填充（图案线之下）、lineLayer=已完成图案步骤、
-    // userLayer=已完成用户笔画（图案线之上）。每帧只合成这三层 + 一笔生长笔画，
-    // 帧成本恒定不随图案长度增长（每帧重画全部笔画是掉到十几 fps 的主因）。
-    // 注意：这三层都是按【可见画布 W×H 坐标系】画的（见 _renderRecordFrame 的基准平移），
-    // 所以白底要铺满整个 W×H（而非录制正方形 recSize×recSize）——否则平移到正方形后
-    // 正方形角落会透出透明（视频出现黑边）。createLayer 返回的就是 W×H 尺寸的层。
+    const stepLengths = drawing.steps.map(getStepLength);
+
     const fillLayer = this.createLayer();
-    const fillLayerCtx = fillLayer.getContext('2d');
-    fillLayerCtx.fillStyle = '#FFFFFF';
-    fillLayerCtx.fillRect(0, 0, this.canvasWidth, this.canvasHeight);
+    const fillCtx = fillLayer.getContext('2d');
+    fillCtx.fillStyle = '#FFFFFF';
+    fillCtx.fillRect(0, 0, this.canvasWidth, this.canvasHeight);
+
     const lineLayer = this.createLayer();
     const userLayer = this.createLayer();
+
     this._rec = {
       phase: 'pattern',
-      step: 0, stepPx: 0,        // 图案：当前步骤 + 该步骤内已推进像素
-      stepLengths, endStep,
-      ui: {},                    // 填充上色缓存
-      uIndex: 0, uProgress: 0, uLens,
-      fillLayer, fillLayerCtx,
-      lineLayer, lineLayerCtx: lineLayer.getContext('2d'),
-      userLayer, userLayerCtx: userLayer.getContext('2d')
+      step: 0,
+      stepPx: 0,
+      stepLengths: stepLengths,
+      endStep: endStep,
+      ui: {},
+      uIndex: 0,
+      uProgress: 0,
+      uLens: this.userActions.map(function (a) {
+        return a.kind === 'stroke' ? getStrokeLength(a.stroke.points || []) : 0;
+      }),
+      fillLayer: fillLayer,
+      fillLayerCtx: fillCtx,
+      lineLayer: lineLayer,
+      lineLayerCtx: lineLayer.getContext('2d'),
+      userLayer: userLayer,
+      userLayerCtx: userLayer.getContext('2d')
     };
-    // duration 只是"最长录多久"的安全上界：给足余量，绝不让录制器先于模拟播完而自动 stop
-    // 把图案截断（实机验证过：视频时长会以 duration 为准提前收尾，上界偏小就"画到一半就没了"）。
-    // 正常结束永远由模拟播完后的主动 stop() 收尾，这里只是最后兜底。
-    const est = this.estimatePlaybackDuration();
-    this._recMaxDurSec = Math.max(60, Math.min(7200, Math.ceil(est * 4) + 10));
+
+    this._recSpeed = this.data.speed;
+    this._recMaxDurSec = Math.max(60, Math.min(7200, Math.ceil(this.estimatePlaybackDuration() * 4) + 10));
     this._recDone = false;
     this._recErr = null;
-    this._recSpeed = this.data.speed;   // 录制期间固定速度（页面没有速度入口，锁住防意外）
-    this._recLastTick = Date.now();     // 上次推进模拟的墙钟时间戳（按真实时间推进进度）
+    this._recLastTick = Date.now();
 
-    // 场景绘制目标 = buildRecordMirror 里已挂好的【正方形离屏 2D 画布】（mirror.sceneCtx）。
-    // 可见画布保持原样照常播（录制期间暂停），不与录制渲染互踩；录制器只采这张离屏正方形。
-    if (!mirror.sceneCtx) {
-      this._recordStarting = false;
-      return;
-    }
-
-    // 首帧健康检查：画一帧（白底）并 getImageData 读回校验离屏 2D 画布真的"可画可读"。
-    // 这是录制器能采到内容的前提——若个别基础库的离屏 canvas 位图读不到/全 0，提前中止并
-    // 给出具体原因，避免录出一段静默全黑的视频（旧架构正是静默全黑，难定位）。
     this._renderRecordFrame(this._rec);
-    let probeOk = false, probeSum = 0;
+
+    let probeOk = false;
+    let probeSum = 0;
     try {
-      const pi = mirror.sceneCtx.getImageData(0, 0, mirror.width, mirror.height);
-      const pd = pi.data;
-      for (let i = 0; i < pd.length; i += 256) probeSum += pd[i];
+      const img = mirror.sceneCtx.getImageData(0, 0, mirror.width, mirror.height);
+      for (let i = 0; i < img.data.length; i += 256) probeSum += img.data[i];
       probeOk = probeSum > 0;
     } catch (e) {
-      console.warn('[record] 离屏 2D 画布 getImageData 失败', e);
+      console.warn('[rec] 首帧校验失败', e);
     }
-    console.log('[record] 首帧校验 probeOk=' + probeOk + ' sum=' + probeSum);
+    console.log('[rec] 首帧校验 probeOk=' + probeOk + ' sum=' + probeSum);
     if (!probeOk) {
-      this.releaseRecordMirror(mirror);
-      wx.showModal({
-        title: '提示',
-        content: '当前环境无法读取录制画布，暂不能保存视频，请更新微信后重试',
-        showCancel: false
-      });
+      this.releaseRecordMirror();
+      wx.showModal({ title: '提示', content: '录制画布无法读取像素，暂不能保存视频', showCancel: false });
       this._recordStarting = false;
       return;
     }
 
-    // 暂停可见播放：它的定时器也在往 outlineCanvas 上画，录制期间先停掉（共用一套速度逻辑，
-    // 但录制走独立的 _rec 模拟状态），录完 _restoreVisiblePlay 恢复（从当前进度续播）。
     if (this.data.playing) {
       this._pausedForRecord = true;
       if (this.playTimer) { clearInterval(this.playTimer); this.playTimer = null; }
@@ -1435,215 +1214,121 @@ Page({
       this._pausedForRecord = false;
     }
 
-    // 创建录制器并启动（recorder 对着【正方形离屏 2D 画布】）。
     let recorder = null;
     try {
-      // fps: 0 = 手动录制模式：start 后需主动 requestFrame 才录一帧（同步方法）。
-      // 这是微信端验证过的可用时钟（抖音端因 requestFrame 缺失改用自动模式，见 douyin 版注释）；
-      // 帧率由渲染循环的帧间隔控制（20fps）。
       recorder = wx.createMediaRecorder(mirror.canvas, {
         width: mirror.width,
         height: mirror.height,
         fps: 0
       });
+      console.log('[rec] glCanvas=', mirror.canvas, ' recorder=', recorder);
+      if (!recorder) {
+        throw new Error('createMediaRecorder 返回空：请确认传入的是 WebGL 画布，并在真机上运行');
+      }
       await this._mediaRecorderStart(recorder);
     } catch (e) {
-      console.warn('[record] createMediaRecorder 启动失败', e);
+      console.warn('[rec] 录制启动失败', e);
       this._restoreVisiblePlay();
-      this.releaseRecordMirror(mirror);
-      wx.showModal({
-        title: '提示',
-        content: '录制启动失败：' + (e && e.message || e),
-        showCancel: false
-      });
+      this.releaseRecordMirror();
+      wx.showModal({ title: '提示', content: '录制启动失败：' + ((e && e.message) || e), showCancel: false });
       this._recordStarting = false;
       return;
     }
+
     this._recorder = recorder;
     this._recording = true;
     this._recordStarting = false;
-    this.setData({ recording: true }); // 右下角按钮切录制态（红色 + 停止方块）
-
-    // 渲染循环跑自己的节奏（20fps）；可见播放已暂停（共用场景画布），录完自动恢复
+    this.setData({ recording: true });
     this.renderRecordLoop();
-    wx.showToast({ title: '正在录制视频，点右下角按钮可取消', icon: 'none', duration: 2000 });
+    wx.showToast({ title: '正在录制，点右下角可取消', icon: 'none', duration: 2000 });
   },
 
-  // 停止录制并收尾（正常结束 / 点按钮取消 / 异常 共用）。异步：等 stop 出结果再释放资源。
-  // 出错或取消则丢弃不存；正常则存相册。
   async _stopRecording(discard) {
     if (!this._recording && !this._recorder) return;
     const err = this._recErr;
     const shouldDiscard = discard || !!err;
-    this._recording = false; // 让渲染循环停止推进（静默退出）
+    this._recording = false;
+
     const recorder = this._recorder;
     this._recorder = null;
     this._rec = null;
     this._recErr = null;
-    this._recordDiscard = shouldDiscard;
-    this.setData({ recording: false }); // 右下角按钮恢复常态
-    // 低版本兼容：<2.16.1 的 stop 不返回 Promise（文档给了 on('stop') 兼容写法），两种都兜住；
-    // 结果路径字段以官方文档的 tempFilePath 为准
-    const done = new Promise((resolve) => {
-      if (recorder && recorder.on) recorder.on('stop', resolve);
+    this.setData({ recording: false });
+
+    let resultPath = null;
+
+    // 关键：tempFilePath 从 stop() 的返回 / 回调里拿，不是从实例属性上翻
+    if (recorder) {
       try {
-        const p = recorder.stop();
-        if (p && typeof p.then === 'function') p.then(resolve, resolve);
-        else resolve();
+        const stopResult = await new Promise((resolve) => {
+          let settled = false;
+          const done = (r) => { if (!settled) { settled = true; resolve(r); } };
+
+          // 部分基础库走事件回调
+          if (recorder.on) {
+            recorder.on('stop', (e) => done(e || {}));
+          }
+
+          const p = recorder.stop();
+          if (p && typeof p.then === 'function') {
+            p.then(done, () => done({}));
+          }
+          // 兜底：3s 内没回就放行，别把页面卡死
+          setTimeout(() => done({}), 3000);
+        });
+
+        console.log('[rec] stop result =', stopResult);
+        if (stopResult && stopResult.tempFilePath) {
+          resultPath = stopResult.tempFilePath;
+        }
       } catch (e) {
-        resolve();
+        console.warn('[rec] stop 异常', e);
       }
-    });
-    const res = await done;
-    this.releaseRecordMirror(this._recordMirror);
-    if (recorder && typeof recorder.destroy === 'function') {
-      try { recorder.destroy(); } catch (e) { /* 忽略 */ }
     }
-    // 恢复可见播放（录制期间暂停了，从当前进度续播）
+
+    this.releaseRecordMirror();
+    if (recorder && typeof recorder.destroy === 'function') {
+      try { recorder.destroy(); } catch (e) { /* ignore */ }
+    }
     this._restoreVisiblePlay();
+
     if (shouldDiscard) {
       wx.showToast({ title: err ? '录制出错，已取消' : '已取消保存', icon: 'none' });
       return;
     }
-    this._onRecordStopped(res && res.tempFilePath);
+    this._onRecordStopped(resultPath);
   },
 
-  // 恢复录制前暂停的可见播放（startRecording 里记了 _pausedForRecord）。
   _restoreVisiblePlay() {
     const wasPaused = !!this._pausedForRecord;
     this._pausedForRecord = false;
     if (!wasPaused || !this.outlineCtx || !this.data.drawing) return;
     this.setData({ playing: true });
     this.drawOutlineLayer();
-    if (this._phase === 'user') {
-      this.startUserPlayback(false); // 从当前 userIndex/userProgress 续播
-    } else {
-      this.startPlay();              // 图案阶段从当前 step/progress 续播
-    }
+    if (this._phase === 'user') this.startUserPlayback(false);
+    else this.startPlay();
   },
 
-  // 录制停止：存相册（首次弹授权，拒绝则给引导）
   _onRecordStopped(tempVideoPath) {
     if (!tempVideoPath) {
-      wx.showModal({
-        title: '提示',
-        content: '视频生成失败，请重试',
-        showCancel: false
-      });
+      wx.showModal({ title: '提示', content: '视频生成失败（未拿到文件路径），请重试', showCancel: false });
       return;
     }
     wx.saveVideoToPhotosAlbum({
       filePath: tempVideoPath,
-      success: () => {
-        wx.showToast({ title: '已保存到相册', icon: 'success' });
-      },
-      fail: (err) => {
+      success: function () { wx.showToast({ title: '已保存到相册', icon: 'success' }); },
+      fail: function (err) {
         if (err && err.errMsg && /auth|deny|cancel/.test(err.errMsg)) {
           wx.showModal({
             title: '保存失败',
             content: '需要你的授权才能保存到相册',
             confirmText: '去设置',
-            success: (m) => {
-              if (m.confirm) wx.openSetting();
-            }
+            success: function (m) { if (m.confirm) wx.openSetting(); }
           });
         } else {
-          wx.showModal({
-            title: '提示',
-            content: '保存失败，请重试',
-            showCancel: false
-          });
+          wx.showModal({ title: '提示', content: '保存失败，请重试', showCancel: false });
         }
       }
     });
-  },
-
-  onUnload() {
-    if (this.playTimer) {
-      clearInterval(this.playTimer);
-    }
-    if (this._tapTimer) {
-      clearTimeout(this._tapTimer);
-    }
-    // 录制中退出页面：丢弃（不存相册），释放离屏录制画布
-    if (this._recording || this._recorder) {
-      this._stopRecording(true);
-    } else {
-      this._recording = false;
-      this.releaseRecordMirror(this._recordMirror);
-    }
-  },
-
-  // 画布点击：单击 停止/启动播放，双击 显示/隐藏轮廓
-  onCanvasTap() {
-    // 录制中点画布：不响应（录制期间可见播放已暂停，避免与录制节奏冲突）；取消走右下角按钮
-    if (this._recording || this._recordStarting) return;
-    if (this._tapTimer) {
-      // 双击：取消单击逻辑，切换轮廓显隐
-      clearTimeout(this._tapTimer);
-      this._tapTimer = null;
-      this.setData({ showOutline: !this.data.showOutline }, () => {
-        this.drawOutlineLayer();
-      });
-      return;
-    }
-    this._tapTimer = setTimeout(() => {
-      this._tapTimer = null;
-      this.togglePlay();
-    }, 300);
-  },
-
-  // 停止/启动播放。按阶段分支：
-  // - 图案阶段：暂停/恢复；图案已画完且有用户笔迹 -> 进入用户回放
-  // - 用户回放阶段：暂停/恢复；已放完 -> 整个放映（图案+笔迹）从头重播
-  // - 普通模式全部结束 -> 从头重播图案
-  togglePlay() {
-    const { playing, drawing, currentStep, progress, totalSteps, hasUserStrokes } = this.data;
-    if (!drawing) return;
-
-    if (playing) {
-      clearInterval(this.playTimer);
-      this.playTimer = null;
-      this.setData({ playing: false });
-      return;
-    }
-
-    // 用户回放阶段（暂停恢复 / 放完重播）
-    if (this._phase === 'user') {
-      this.setData({ playing: true });
-      this.startUserPlayback(false);
-      return;
-    }
-    if (this._phase === 'done' && hasUserStrokes) {
-      // 放映全部结束：从头重播（图案 + 用户笔迹）
-      this._phase = 'pattern';
-      this.userIndex = 0;
-      this.userProgress = 0;
-      this._doneKey = null; // 强制重建"已完成步骤"缓存（会回到第 0 步）
-      this.setData({ currentStep: 0, progress: 0, globalProgress: 0, playing: true });
-      this.drawOutlineLayer();
-      this.startPlay();
-      return;
-    }
-
-    // 图案阶段
-    // 放映上限：只播到 _patternEndStep，普通模式无上限（=最后一步）
-    const endStep = this._patternEndStep != null
-      ? Math.min(this._patternEndStep, totalSteps - 1)
-      : totalSteps - 1;
-    const finished = progress >= 1 && currentStep >= endStep;
-    if (finished) {
-      if (hasUserStrokes) {
-        // 已播放步骤画完、还没播用户内容：直接开始回放
-        this.setData({ playing: true });
-        this.startUserPlayback(true);
-        return;
-      }
-      this._doneKey = null; // 从头重播，强制重建缓存
-      this.setData({ currentStep: 0, progress: 0, globalProgress: 0 });
-    }
-    this.setData({ playing: true });
-    this.drawOutlineLayer();
-    this.startPlay();
-  },
-})
+  }
+});
