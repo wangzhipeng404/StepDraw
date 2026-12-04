@@ -167,19 +167,24 @@ try {
   })()`);
   check('画布有轮廓内容', canvasHasInk === true);
 
-  console.log('\n=== 点击未排序项 -> 移入已排序 ===');
+  console.log('\n=== 点击未排序项 = 只预览（不移入） ===');
   const firstUnsorted = await page.centerOf(`document.querySelectorAll('.arrange-box')[1].querySelectorAll('.step-item')[0]`);
   await page.clickAt(firstUnsorted.x, firstUnsorted.y);
+  await sleep(300);
+  check('点击行不移入：已排序=0', await sortedCount() === 0, `got ${await sortedCount()}`);
+  check('点击行不移入：未排序=5', await unsortedCount() === 5, `got ${await unsortedCount()}`);
+
+  console.log('\n=== 点 ＋ 移入已排序 ===');
+  const addBtn = await page.centerOf(`document.querySelectorAll('.arrange-box')[1].querySelectorAll('.step-item .step-op-btn.add')[0]`);
+  await page.clickAt(addBtn.x, addBtn.y);
   await sleep(300);
   check('已排序=1', await sortedCount() === 1, `got ${await sortedCount()}`);
   check('未排序=4', await unsortedCount() === 4, `got ${await unsortedCount()}`);
   await page.shot('02-after-click-add');
 
-  console.log('\n=== 悬停未排序项 -> 画布红色高亮 ===');
-  const secondUnsorted = await page.centerOf(`document.querySelectorAll('.arrange-box')[1].querySelectorAll('.step-item')[0]`);
-  await page.mouse('mouseMoved', secondUnsorted.x, secondUnsorted.y);
-  await sleep(400);
-  const hoverRed = await page.eval(`(() => {
+  console.log('\n=== 点击项 = 画布红色高亮（再点取消），悬停 = 临时高亮 ===');
+  const u1 = await page.centerOf(`document.querySelectorAll('.arrange-box')[1].querySelectorAll('.step-item')[0]`);
+  const countRed = () => page.eval(`(() => {
     const cv = document.querySelector('.arrange-canvas');
     const ctx = cv.getContext('2d');
     const d = ctx.getImageData(0, 0, cv.width, cv.height).data;
@@ -189,7 +194,22 @@ try {
     }
     return red;
   })()`);
-  check('画布出现红色高亮像素', hoverRed > 50, `red px=${hoverRed}`);
+  await page.clickAt(u1.x, u1.y);
+  await sleep(300);
+  const redClick = await countRed();
+  check('点击项画布出现红色高亮', redClick > 50, `red px=${redClick}`);
+  // 再点一次取消选中。注意：鼠标仍停在项上，hover 会保持红色（hl = selected ?? hovered），
+  // 所以先移开鼠标，单独验证"取消选中后无高亮"
+  await page.clickAt(u1.x, u1.y); // 再点一次 = 取消选中
+  await page.mouse('mouseMoved', 10, 10); // 移开到非步骤项区域
+  await sleep(300);
+  const redToggleOff = await countRed();
+  check('取消选中且鼠标移开后红色消失', redToggleOff <= 50, `red px=${redToggleOff}`);
+  // 悬停 = 临时高亮（鼠标停在项上、未选中）
+  await page.mouse('mouseMoved', u1.x, u1.y);
+  await sleep(400);
+  const redHover = await countRed();
+  check('悬停画布出现红色高亮', redHover > 50, `red px=${redHover}`);
   await page.shot('03-hover-highlight');
 
   console.log('\n=== 圈选整个图案 -> 剩余 4 步按原顺序移入 ===');
@@ -221,6 +241,31 @@ try {
   // 当前 sorted=[原2,原3,原4,原5]（原下标 [1,2,3,4]），把位置0 下移一位 -> [原3,原2,原4,原5]
   check('下移后顺序为 原3,原2,原4,原5', JSON.stringify(order2) === JSON.stringify(['原3步', '原2步', '原4步', '原5步']), JSON.stringify(order2));
   await page.shot('06-after-movedown');
+
+  console.log('\n=== 按新顺序播放（▶ 按导出顺序：已排序+未排序 逐步在画布上生长） ===');
+  const playBtnSel = `document.querySelector('.arrange-play-btn')`;
+  check('播放按钮存在', await page.eval(`!!${playBtnSel}`));
+  const statusText = () => page.eval(`(() => { const e = document.querySelector('.arrange-play-status'); return e ? e.textContent : ''; })()`);
+  const clickCenterOf = async (sel) => { const b = await page.centerOf(sel); await page.clickAt(b.x, b.y); };
+  // 当前播放序列 = 已排序[原3,原2,原4,原5] + 未排序[原1] = 5 步，总长≈795px，2x≈4s 播完
+  await clickCenterOf(`document.querySelector('.arrange-play-ctrls .arrange-mini-btn[title="切换倍速"]')`);
+  await sleep(200);
+  await clickCenterOf(playBtnSel); // 开始播放
+  await sleep(1500); // 2x 下应已到第 2 步左右
+  const midStatus = await statusText();
+  check('播放中状态形如 第 N/5 步', /第 \d\/5 步/.test(midStatus), midStatus);
+  const playingItems = await page.eval(`document.querySelectorAll('.step-item.playing').length`);
+  check('列表恰有 1 项标为"正在播放"', playingItems === 1, `playing=${playingItems}`);
+  await page.shot('07-playing-mid');
+  // 等播完
+  const doneOk = await waitFor(async () => (await statusText()).includes('已播完'), 'playback done', 15000).catch(() => null);
+  check('播放完成：状态 已播完 5/5', !!doneOk, 'status=' + (await statusText()));
+  check('播完后按钮显示"重播"', (await page.eval(`document.querySelector('.arrange-play-btn').textContent`)).includes('重播'));
+  await page.shot('08-playing-done');
+  // 重置
+  await clickCenterOf(`document.querySelector('.arrange-play-ctrls .arrange-mini-btn[title="回到开头"]')`);
+  await sleep(200);
+  check('重置后状态回到"未播放"', (await statusText()) === '未播放', await statusText());
 
   console.log('\n=== 导出排序 JSON（完整图案，步骤重排+重新编号） ===');
   // headless 的 OS 下载会在传输完成后被 canceled（无头环境不写磁盘的已知怪癖，

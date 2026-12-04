@@ -68,7 +68,7 @@ export interface PlayState {
   currentStep: number;
   progress: number; // 当前步骤内的进度 0-1
   playing: boolean;
-  speed: number; // 倍速 0.5 | 1 | 2
+  speed: number; // 倍速，档位见 PLAY_SPEED_STEPS（0.5 ~ 20）
   loopCurrentStep: boolean; // 单步循环
   showOutline: boolean; // 显示轮廓底图
   playFills: boolean; // 播放填色步骤（涂色本数据里的封闭多边形）

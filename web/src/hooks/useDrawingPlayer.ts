@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import type { Drawing, PlayState, DemoMode, Stroke } from '../types';
-import { getStrokePlayLength } from '../utils/canvas';
+import { getStrokePlayLength, BASE_PLAY_PIXELS_PER_SECOND, PLAY_SPEED_STEPS } from '../utils/canvas';
 
 interface UseDrawingPlayerProps {
   drawing: Drawing;
@@ -121,13 +121,12 @@ export function useDrawingPlayer({ drawing, initialState }: UseDrawingPlayerProp
     });
   }, [totalSteps]);
 
-  // 切换倍速（循环切换：0.5 → 1 → 2 → 0.5）
+  // 切换倍速（循环切换：0.5 → 0.75 → … → 20 → 0.5；档位见 PLAY_SPEED_STEPS）
   const toggleSpeed = useCallback(() => {
     setState(prev => {
-      const speeds = [0.5, 1, 2];
-      const currentIndex = speeds.indexOf(prev.speed);
-      const nextIndex = (currentIndex + 1) % speeds.length;
-      return { ...prev, speed: speeds[nextIndex] };
+      const currentIndex = PLAY_SPEED_STEPS.indexOf(prev.speed);
+      const nextIndex = (currentIndex + 1) % PLAY_SPEED_STEPS.length;
+      return { ...prev, speed: PLAY_SPEED_STEPS[nextIndex] };
     });
   }, []);
 
@@ -165,10 +164,9 @@ export function useDrawingPlayer({ drawing, initialState }: UseDrawingPlayerProp
       // 永远达不到 33ms 阈值，播放只在掉帧时才跳一下（之前"一笔之后很久才下一笔"的根因）。
       if (deltaTime >= PLAY_MIN_INTERVAL) {
         lastTimeRef.current = currentTime;
-        // 基础速度：每秒绘制 100 像素（按真实 deltaTime 折算，限帧不降总速；
-        // 掉帧时 deltaTime 变大，补上丢失的时间，总时长不变）
-        const basePixelsPerSecond = 100;
-        const pixelsPerMs = basePixelsPerSecond / 1000;
+        // 基础速度：每秒绘制 BASE_PLAY_PIXELS_PER_SECOND 单位（按真实 deltaTime
+        // 折算，限帧不降总速；掉帧时 deltaTime 变大，补上丢失的时间，总时长不变）
+        const pixelsPerMs = BASE_PLAY_PIXELS_PER_SECOND / 1000;
         const pixelsPerFrame = pixelsPerMs * deltaTime * state.speed;
 
         setState(prev => {

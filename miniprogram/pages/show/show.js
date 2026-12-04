@@ -675,7 +675,7 @@ Page({
     // 注意用页面方法 this.getStrokeLength(points)（参数是点列）；
     // 模块级 getStrokeLength(stroke) 参数是笔画对象，别混用。填充没有长度，记 0。
     const lens = actions.map(a => a.kind === 'stroke' ? this.getStrokeLength(a.stroke.points || []) : 0);
-    const pixelsPerInterval = (100 * speed) * (50 / 1000);
+    const pixelsPerInterval = (config.BASE_PLAY_PIXELS_PER_SECOND * speed) * (50 / 1000);
 
     this.playTimer = setInterval(() => {
       // 连续多条填充在同一帧内直接出现（填充无动画，不占时长）
@@ -722,8 +722,8 @@ Page({
     // 计算所有步骤的总长度
     const stepLengths = drawing.steps.map(step => getStepLength(step));
 
-    // 基础速度：每秒绘制 100 像素
-    const basePixelsPerSecond = 100;
+    // 基础速度：与 web 端同值（1x = config.BASE_PLAY_PIXELS_PER_SECOND 单位/秒，原 100→300）
+    const basePixelsPerSecond = config.BASE_PLAY_PIXELS_PER_SECOND;
     const interval = 50; // 50ms 间隔
     const pixelsPerInterval = (basePixelsPerSecond * speed) * (interval / 1000);
 
@@ -808,7 +808,7 @@ Page({
   // 所以"正在播放时切换"需要重启定时器才生效（同详情页 onToggleLoop 的处理）；
   // 暂停时只改 data，下次播放按新速度。录制进行中的速度在 startRecording 里已锁住（_recSpeed），
   // 切速度不影响正在录的视频。
-  SPEEDS: [0.5, 0.75, 1, 1.25, 1.5, 2, 4],
+  SPEEDS: config.PLAY_SPEED_STEPS,
   onSpeedTap() {
     const speeds = this.SPEEDS;
     const idx = speeds.indexOf(this.data.speed);
@@ -1137,7 +1137,7 @@ Page({
     });
   },
 
-  // 推进渲染模拟：进度按【真实墙钟时间】推进（与可见播放同款速度 100px/s × speed），
+  // 推进渲染模拟：进度按【真实墙钟时间】推进（与可见播放同款速度 BASE × speed），
   // 而不是按"每帧固定增量"——帧率掉下去（比如复杂图案）也不会让视频变慢/变短，
   // 录出的播放节奏和页面一致、总时长 = 总像素 ÷ 速度（与估算一致）。
   // 推进过程中把"完成的部分"烙进增量层，_renderRecordFrame 只做三层合成。
@@ -1147,8 +1147,8 @@ Page({
     const now = Date.now();
     const dt = Math.min((now - this._recLastTick) / 1000, 1); // 夹一下，防切后台回来跳一大截
     this._recLastTick = now;
-    // 速度与可见播放同公式：100*speed px/s（speed=0.5 即 50px/s），估算时长同口径
-    const px = (100 * this._recSpeed) * dt;
+    // 速度与可见播放同公式：BASE_PLAY_PIXELS_PER_SECOND*speed 单位/s，估算时长同口径
+    const px = (config.BASE_PLAY_PIXELS_PER_SECOND * this._recSpeed) * dt;
 
     if (sim.phase === 'pattern') {
       sim.stepPx += px;
@@ -1344,7 +1344,7 @@ Page({
     for (const a of this.userActions) {
       if (a.kind === 'stroke') px += this.getStrokeLength(a.stroke.points || []);
     }
-    return Math.max(1, Math.round(px / (100 * speed)));
+    return Math.max(1, Math.round(px / (config.BASE_PLAY_PIXELS_PER_SECOND * speed)));
   },
 
   // 从头模拟渲染并录制。与可见播放解耦：可见页自己照常播，这里用独立的 _rec 状态从 0 渲染，
@@ -1354,7 +1354,7 @@ Page({
     this._recordStarting = true;
     this._recordMirror = mirror;
 
-    // 构建渲染模拟状态：与可见播放同款速度（100px/s × speed），但独立推进。
+    // 构建渲染模拟状态：与可见播放同款速度（BASE_PLAY_PIXELS_PER_SECOND × speed），但独立推进。
     // 进度按"真实墙钟时间"推进（见 _renderTick），帧率掉下去也不会让视频变慢/变短。
     const { drawing, totalSteps } = this.data;
     const endStep = this._patternEndStep != null

@@ -211,6 +211,16 @@ export function isPatternFillStroke(stroke: Stroke | undefined): boolean {
     && stroke.fill !== 'none';
 }
 
+// 播放基础速度：每秒绘制的 viewBox 单位数（1x 档）。各播放循环（useDrawingPlayer /
+// 详情页 / 工作台 / 排序页）统一用此常量，避免多处硬编码漂移。
+// 300 = 原 100 的 3 倍：普通素材（featured 约 16×对角线）1x 约 2~4s/屏，手感不变；
+// landspace 类极密排线素材（约 1000×对角线）5x 从 12 分钟降到约 2 分钟。
+export const BASE_PLAY_PIXELS_PER_SECOND = 300;
+
+// 播放倍速循环档位：高速档给极密线条素材（如 landspace）兜底，
+// 10x 下 landspace 最重一幅约 2 分钟画完。
+export const PLAY_SPEED_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 10, 20];
+
 // 笔画的播放时长长度：填色笔画记 0（到达即整块出现，不占时长、多边形周长
 // 不应折算成"生长速度"），普通笔画 = 弧长（新格式优先用转换器预计算的 d 总长
 // stroke.length，曲线弧长比折线弦长更接近真实手感；缺省回退 points 折线弧长）。

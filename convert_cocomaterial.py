@@ -14,10 +14,10 @@ from PIL import Image, ImageDraw, ImageColor
 
 # ==================== 路径与 IO 配置 ====================
 # 源 SVG 文件夹路径（脚本会遍历该目录下的所有 tag 子文件夹）
-SRC_ROOT = r"C:\Users\epro\Downloads\hiroshima\painting_in"
+SRC_ROOT = r"C:\Users\epro\Downloads\hiroshima\cocomaterial_svg"
 
 # 转换后 JSON 和 PNG 缩略图的输出路径
-OUT_ROOT = r"C:\Users\epro\Downloads\hiroshima\painting"
+OUT_ROOT = r"C:\Users\epro\Downloads\hiroshima\cocomaterial"
 
 # 是否覆盖已存在的文件：
 # 取值范围：True, False
@@ -88,7 +88,7 @@ CONVERT_DARK_FILL_TO_STROKE = False
 
 # 转换后的描边颜色：
 # 取值范围：十六进制颜色字符串（如 "#000000"），或者留空 ""（表示沿用原本的填充色）
-CONVERT_STROKE_COLOR = "#000000"     
+CONVERT_STROKE_COLOR = "#606060"     
 
 # 转换后的描边宽度（通常需要比默认的 1.5 粗一点，才能盖住原本的轮廓）
 # 取值范围：浮点数，建议 2.0 ~ 6.0

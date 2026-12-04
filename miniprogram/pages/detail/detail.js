@@ -110,7 +110,7 @@ Page({
     progress: 0,
     playing: false,
     speed: 1,
-    speedIndex: 1,
+    speedIndex: 2, // 与 speed=1 在 config.PLAY_SPEED_STEPS 中的下标对齐（1 在 12 档里是下标 2）
     speedText: '1',
     loopCurrentStep: false, // 单步循环：播放只覆盖当前步骤，播完停在该步末尾
     showOutline: true,
@@ -1748,8 +1748,8 @@ onCategoryTap(e) {
     const stepLengths = drawing.steps.map(step => getStepLength(step));
     const totalLength = stepLengths.reduce((sum, len) => sum + len, 0);
 
-    // 基础速度：每秒绘制 100 像素
-    const basePixelsPerSecond = 100;
+    // 基础速度：与 web 端同值（1x = config.BASE_PLAY_PIXELS_PER_SECOND 单位/秒，原 100→300）
+    const basePixelsPerSecond = config.BASE_PLAY_PIXELS_PER_SECOND;
     const interval = 50; // 50ms 间隔
     const pixelsPerInterval = (basePixelsPerSecond * speed) * (interval / 1000);
 
@@ -1811,7 +1811,7 @@ onCategoryTap(e) {
   },
 
   onSpeedChange(e) {
-    const speeds = [0.5, 1, 2];
+    const speeds = config.PLAY_SPEED_STEPS;
     const speedIndex = (this.data.speedIndex + 1) % speeds.length;
     this.setData({
       speedIndex,

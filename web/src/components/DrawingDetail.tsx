@@ -7,7 +7,7 @@ import { STROKE_TYPES } from '../types';
 import { loadDrawing } from '../data/drawings';
 import { useDrawingPlayer } from '../hooks/useDrawingPlayer';
 import { useDrawingCanvas } from '../hooks/useDrawingCanvas';
-import { toImagePoint, zoomAnchored, IDENTITY_VIEW, buildUnderlay, isPointInMask, pickLineForRecolor, pickUserActionIndex, thinStrokePoints, snapStrokeToLine, getFillDpr, requestFloodFill, requestLassoFill, applyViewTransform, calculateStrokeLengths, getStrokePlayLength } from '../utils/canvas';
+import { toImagePoint, zoomAnchored, IDENTITY_VIEW, buildUnderlay, isPointInMask, pickLineForRecolor, pickUserActionIndex, thinStrokePoints, snapStrokeToLine, getFillDpr, requestFloodFill, requestLassoFill, applyViewTransform, calculateStrokeLengths, getStrokePlayLength, BASE_PLAY_PIXELS_PER_SECOND } from '../utils/canvas';
 import type { ViewTransform } from '../utils/canvas';
 import { Navbar } from './Navbar';
 import { Popover, type PopoverItem } from './Popover';
@@ -265,7 +265,7 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
     };
   }, [drawing, state.currentStep, state.progress, state.showOutline, state.playFills, userActions, drawLassoPreview]);
 
-  // 回放循环：与正常播放同速度（100px/s × speed）逐帧推进，独立驱动画布。
+  // 回放循环：与正常播放同速度（BASE_PLAY_PIXELS_PER_SECOND × speed 单位/s）逐帧推进，独立驱动画布。
   // 与小程序 show 页 / DrawingStudio 同逻辑：图案阶段逐笔生长（只到已播到的步骤，
   // 不提前露出未播步骤），再按时间序回放用户内容（填充瞬间出现、笔画按弧长生长）。
   useEffect(() => {
@@ -287,8 +287,8 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
       if (!s) return;
       const dt = Math.min((now - s.last) / 1000, 0.1);
       s.last = now;
-      // 与 useDrawingPlayer 同口径：100 * speed px/s（掉帧时 dt 变大补时间，总时长不变）
-      const px = 100 * state.speed * dt;
+      // 与 useDrawingPlayer 同口径：BASE_PLAY_PIXELS_PER_SECOND * speed px/s（掉帧时 dt 变大补时间，总时长不变）
+      const px = BASE_PLAY_PIXELS_PER_SECOND * state.speed * dt;
 
       // ---- 推进模拟（同小程序 show 页 _renderTick）----
       if (s.phase === 'pattern') {
