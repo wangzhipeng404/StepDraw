@@ -28,6 +28,15 @@ export interface Stroke {
   color?: string;
   fill?: string;
   type?: string;
+  // 可选（新格式，convert_cocomaterial.py 生成）：
+  // d = 原生 SVG path 指令串（真实曲线，渲染/填充优先用它）；
+  // length = 该路径的总长度（转换器预计算，d 笔画的生长速度/步长基准；缺省回退 points 弧长）；
+  // opacity = 原图不透明度（半透明图层叠加还原）；
+  // fillRule = 填充规则（nonzero/evenodd，挖洞正确性）。
+  d?: string;
+  length?: number;
+  opacity?: number;
+  fillRule?: 'nonzero' | 'evenodd';
 }
 
 // 步骤：包含多个笔画和文字提示

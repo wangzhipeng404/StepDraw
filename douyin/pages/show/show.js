@@ -33,17 +33,31 @@ function isPatternFillStroke(stroke) {
     && stroke.fill !== 'none';
 }
 
-// 一个笔画的播放时长长度：填色步骤记 0（整块出现、不占时长），普通笔画 = 点列弧长。
+// 一个笔画的播放时长长度：填色步骤记 0（整块出现、不占时长），普通笔画 = 弧长
+// （新格式优先用转换器预计算的 d 总长 stroke.length，曲线弧长比折线弦长更接近
+// 真实手感；缺省回退 points 折线弧长）。与 web 端 getStrokePlayLength 一致。
 function getStrokePlayLength(stroke) {
   if (isPatternFillStroke(stroke)) return 0;
+  if (typeof stroke.length === 'number' && stroke.length > 0) return stroke.length;
   return getStrokeLength(stroke);
 }
 
-// 画一个填色步骤：按 points 多边形填充 fill 色（viewBox 坐标系，调用方已 apply 变换）。
+// 画一个填色步骤：viewBox 坐标系，调用方已 apply 变换。
+// 新格式优先用 d 走 Path2D（真曲线 + fillRule 正确挖洞），旧格式走 points 多边形。
 // 整块填充、不描边（与 web 端 renderPatternFillStroke 一致）。
+// 注意：不碰 globalAlpha——半透明度由 renderPatternFillStrokeWithOpacity 统一设置。
 function renderPatternFillStroke(ctx, stroke) {
   const color = stroke.fill || stroke.color;
-  if (!color || color === 'none' || !Array.isArray(stroke.points) || stroke.points.length < 3) return;
+  if (!color || color === 'none') return;
+  const path = getStrokePath(ctx, stroke);
+  if (path) {
+    ctx.fillStyle = color;
+    if (fillStrokePath(ctx, path, stroke.fillRule)) return;
+    // Path2D 填充失败（个别基础库）-> 回退 points 多边形，保证不丢画面
+    if (!Array.isArray(stroke.points) || stroke.points.length < 3) return;
+  } else if (!Array.isArray(stroke.points) || stroke.points.length < 3) {
+    return;
+  }
   ctx.fillStyle = color;
   ctx.beginPath();
   ctx.moveTo(stroke.points[0][0], stroke.points[0][1]);
@@ -54,6 +68,16 @@ function renderPatternFillStroke(ctx, stroke) {
   ctx.fill();
 }
 
+// 填色笔画的播放渲染入口：应用新格式的 stroke.opacity（半透明图层叠加）
+// 后调 renderPatternFillStroke，再恢复（与 web 端一致）。
+function renderPatternFillStrokeWithOpacity(ctx, stroke) {
+  const opacity = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
+  ctx.save();
+  if (opacity < 1) ctx.globalAlpha *= opacity;
+  renderPatternFillStroke(ctx, stroke);
+  ctx.restore();
+}
+
 // 一笔一笔 StepDraw - 小程序展示模式页
 // 入口一：长按分类卡片（?id=xxx），进入即自动播放绘制动画
 // 入口二：详情页"放映"按钮，globalData.replayPayload 携带 {drawing, userActions, id}，
@@ -61,6 +85,7 @@ function renderPatternFillStroke(ctx, stroke) {
 //         笔画按弧长生长，填充直接填入（无生长动画），填充垫在图案黑线之下
 const config = require('../../config');
 const { tintMask } = require('../../utils/fill');
+const { getStrokePath, fillStrokePath } = require('../../utils/strokePath');
 
 Page({
   data: {
@@ -479,16 +504,47 @@ Page({
 
   drawStroke(ctx, stroke, progress, color, isCurrent, userScale) {
     const points = stroke.points;
-    if (points.length < 2) return;
+    const path = getStrokePath(ctx, stroke);
+    if (points.length < 2 && !path) return;
 
     // 填色步骤：整块填色、不描边（不随 progress 生长）。playFills 关时整步不画。
     // 抖音图案是直绘（不走离屏缓存），本分支覆盖 drawOutlineLayer 的三处直绘循环
     // （轮廓@15% / 已完成步骤 / 当前步动画）以及录制路径。
     if (isPatternFillStroke(stroke)) {
-      if (this.data.playFills) renderPatternFillStroke(ctx, stroke);
+      if (this.data.playFills) renderPatternFillStrokeWithOpacity(ctx, stroke);
       return;
     }
 
+    // 原生 SVG 路径（新格式 d）：Path2D 直接吃真曲线（抖音用 new Path2D）。
+    // progress=1 时整条 stroke(path)；progress<1 走 points 折线前缀
+    // （同 web 端 renderStroke 的取舍）。stroke(path) 个别基础库若抛错，
+    // 回退 points 折线整条画（不 return、落到下方），保证这条笔不丢。
+    if (path && progress >= 1) {
+      ctx.save();
+      const opacity = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
+      if (opacity < 1) ctx.globalAlpha *= opacity;
+      ctx.strokeStyle = color;
+      // 原始图案笔画按 viewBox 比例转换
+      ctx.lineWidth = stroke.width / this.canvasWidth * 256;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      let ok = false;
+      try {
+        ctx.stroke(path);
+        ok = true;
+      } catch (e) {
+        ok = false;
+      }
+      ctx.restore();
+      if (ok) return;
+      if (points.length < 2) return;
+    }
+
+    if (points.length < 2) return;
+
+    const opacity = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
+    ctx.save();
+    if (opacity < 1) ctx.globalAlpha *= opacity;
     ctx.beginPath();
     ctx.strokeStyle = color;
     // 原始图案笔画按 viewBox 比例转换
@@ -498,11 +554,11 @@ Page({
 
     if (isCurrent && progress < 1) {
       // 进度为 0 时不绘制（零长度线段 + round 线帽会画出一个起点圆点）
-      if (progress <= 0) return;
+      if (progress <= 0) { ctx.restore(); return; }
 
       // 按进度绘制（基于长度而非点数）
       const totalLength = this.getStrokeLength(points);
-      if (totalLength === 0) return;
+      if (totalLength === 0) { ctx.restore(); return; }
 
       const targetLength = progress * totalLength;
       let accumulatedLength = 0;
@@ -536,6 +592,7 @@ Page({
     }
 
     ctx.stroke();
+    ctx.restore();
   },
 
   // 计算笔画的总长度

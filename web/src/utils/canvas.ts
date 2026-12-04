@@ -52,6 +52,33 @@ export function calculateStrokeLengths(points: [number, number][]): {
   return { totalLength, segments };
 }
 
+// ============================================================
+// 原生 SVG 路径（新格式 d 属性）
+//
+// 新版转换器（convert_cocomaterial.py）的 stroke 同时带：
+//  - points：折线采样（播放端做"生长"动画，肉眼平滑）
+//  - d：原生 SVG path 指令（真实曲线，渲染/填充直接吃它）
+//  - length：路径总长（转换器预计算，播放速度基准）
+// 渲染优先级：d（真曲线）→ points（旧格式兼容，行为完全不变）。
+// d 字符串 -> Path2D 的解析结果按引用缓存（每个 stroke 对象只解析一次，
+// 全画完/引导/墙图/导出共用同一份）。
+// ============================================================
+const pathCache = new WeakMap<Stroke, Path2D | null>();
+
+/** 取笔画的 Path2D：有 d 则解析（带缓存），无 d 返回 null（走旧折线逻辑）。 */
+function getStrokePath(stroke: Stroke): Path2D | null {
+  if (typeof stroke.d !== 'string' || stroke.d === '') return null;
+  if (pathCache.has(stroke)) return pathCache.get(stroke)!;
+  let p: Path2D | null = null;
+  try {
+    p = new Path2D(stroke.d);
+  } catch {
+    p = null;
+  }
+  pathCache.set(stroke, p);
+  return p;
+}
+
 /**
  * 根据进度获取笔画上某一点的位置
  */
@@ -185,19 +212,31 @@ export function isPatternFillStroke(stroke: Stroke | undefined): boolean {
 }
 
 // 笔画的播放时长长度：填色笔画记 0（到达即整块出现，不占时长、多边形周长
-// 不应折算成"生长速度"），普通笔画 = 点列弧长。进度映射/步长计算统一走这里。
+// 不应折算成"生长速度"），普通笔画 = 弧长（新格式优先用转换器预计算的 d 总长
+// stroke.length，曲线弧长比折线弦长更接近真实手感；缺省回退 points 折线弧长）。
+// 进度映射/步长计算统一走这里。
 export function getStrokePlayLength(stroke: Stroke): number {
   if (isPatternFillStroke(stroke)) return 0;
+  if (typeof stroke.length === 'number' && stroke.length > 0) return stroke.length;
   return calculateStrokeLengths(stroke.points).totalLength;
 }
 
-// 画一个填色笔画：按 points 多边形填充 fill 色（viewBox 坐标系，调用方已 apply viewBox 变换）。
+// 画一个填色笔画：viewBox 坐标系，调用方已 apply viewBox 变换。
+// 新格式优先用 d 走 Path2D（真曲线 + fillRule 正确挖洞），旧格式走 points 多边形。
+// 注意：不碰 globalAlpha——半透明度由调用方按 stroke.opacity 统一设置。
 export function renderPatternFillStroke(
   ctx: CanvasRenderingContext2D,
   stroke: Stroke
 ): void {
   const color = stroke.fill || stroke.color;
-  if (!color || color === 'none' || !Array.isArray(stroke.points) || stroke.points.length < 3) return;
+  if (!color || color === 'none') return;
+  const path = getStrokePath(stroke);
+  if (path) {
+    ctx.fillStyle = color;
+    ctx.fill(path, stroke.fillRule === 'evenodd' ? 'evenodd' : 'nonzero');
+    return;
+  }
+  if (!Array.isArray(stroke.points) || stroke.points.length < 3) return;
   ctx.fillStyle = color;
   ctx.beginPath();
   ctx.moveTo(stroke.points[0][0], stroke.points[0][1]);
@@ -208,6 +247,31 @@ export function renderPatternFillStroke(
   ctx.fill();
 }
 
+// 填色笔画的播放/引导渲染入口：应用新格式的 stroke.opacity（半透明图层叠加）
+// 后调 renderPatternFillStroke，再恢复 globalAlpha。所有播放端调用统一走这里。
+function renderPatternFillStrokeWithOpacity(
+  ctx: CanvasRenderingContext2D,
+  stroke: Stroke
+): void {
+  const opacity = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
+  ctx.save();
+  if (opacity < 1) ctx.globalAlpha *= opacity;
+  renderPatternFillStroke(ctx, stroke);
+  ctx.restore();
+}
+
+/**
+ * 渲染单个笔画到 Canvas（viewBox 坐标系，调用方已 apply viewBox 变换）
+ *
+ * 格式兼容：
+ *  - 新格式（带 d）：Path2D 直接吃原生曲线。
+ *    progress=1 时整条 stroke(path)；progress<1 时画 points 采样折线前缀
+ *    （折线是 d 曲线的高密度采样，生长形态与曲线几乎重合，且弧长参数化
+ *    与播放速度口径一致）。d 描边不做虚线生长：Path2D 拿不到逐点参数化，
+ *    虚线长度又是按曲线弧长算的，与 points 弧长口径会错位（生长快慢不一）。
+ *  - 旧格式（只有 points）：行为完全不变。
+ * 半透明度：按 stroke.opacity（新格式）在笔画上应用后恢复。
+ */
 export function renderStroke(
   ctx: CanvasRenderingContext2D,
   stroke: Stroke,
@@ -216,46 +280,58 @@ export function renderStroke(
   isCurrentStroke: boolean = false
 ): void {
   const { totalLength, segments } = calculateStrokeLengths(stroke.points);
-  if (totalLength === 0) return;
+  const path = getStrokePath(stroke);
+  if (totalLength === 0 && !path) return;
 
-  ctx.beginPath();
+  const opacity = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
+
+  ctx.save();
+  if (opacity < 1) ctx.globalAlpha = opacity;
   ctx.strokeStyle = color;
   ctx.lineWidth = stroke.width;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  if (isCurrentStroke && progress < 1) {
-    // 当前笔画，按进度绘制
-    const targetLength = progress * totalLength;
-    let accumulatedLength = 0;
-
-    ctx.moveTo(stroke.points[0][0], stroke.points[0][1]);
-
-    for (let i = 1; i < stroke.points.length; i++) {
-      if (accumulatedLength + segments[i - 1] >= targetLength) {
-        const remaining = targetLength - accumulatedLength;
-        const segmentProgress = remaining / segments[i - 1];
-        const p0 = stroke.points[i - 1];
-        const p1 = stroke.points[i];
-        ctx.lineTo(
-          p0[0] + (p1[0] - p0[0]) * segmentProgress,
-          p0[1] + (p1[1] - p0[1]) * segmentProgress
-        );
-        break;
-      }
-      ctx.lineTo(stroke.points[i][0], stroke.points[i][1]);
-      accumulatedLength += segments[i - 1];
-    }
+  if (path && progress >= 1) {
+    // 新格式 + 已完成：原生曲线整条画
+    ctx.stroke(path);
   } else {
-    // 已完成笔画，绘制完整（轮廓用直线连接采样点，保持原始直角；
-    // 圆滑只用于用户笔画 renderUserStroke，两者不共用 tracePath）
-    ctx.moveTo(stroke.points[0][0], stroke.points[0][1]);
-    for (let i = 1; i < stroke.points.length; i++) {
-      ctx.lineTo(stroke.points[i][0], stroke.points[i][1]);
-    }
-  }
+    // 旧格式全量；或新格式生长中（points 折线前缀）
+    ctx.beginPath();
 
-  ctx.stroke();
+    if (isCurrentStroke && progress < 1 && totalLength > 0) {
+      // 当前笔画，按进度绘制
+      const targetLength = progress * totalLength;
+      let accumulatedLength = 0;
+
+      ctx.moveTo(stroke.points[0][0], stroke.points[0][1]);
+
+      for (let i = 1; i < stroke.points.length; i++) {
+        if (accumulatedLength + segments[i - 1] >= targetLength) {
+          const remaining = targetLength - accumulatedLength;
+          const segmentProgress = remaining / segments[i - 1];
+          const p0 = stroke.points[i - 1];
+          const p1 = stroke.points[i];
+          ctx.lineTo(
+            p0[0] + (p1[0] - p0[0]) * segmentProgress,
+            p0[1] + (p1[1] - p0[1]) * segmentProgress
+          );
+          break;
+        }
+        ctx.lineTo(stroke.points[i][0], stroke.points[i][1]);
+        accumulatedLength += segments[i - 1];
+      }
+    } else {
+      // 已完成笔画，绘制完整（轮廓用直线连接采样点，保持原始直角；
+      // 圆滑只用于用户笔画 renderUserStroke，两者不共用 tracePath）
+      ctx.moveTo(stroke.points[0][0], stroke.points[0][1]);
+      for (let i = 1; i < stroke.points.length; i++) {
+        ctx.lineTo(stroke.points[i][0], stroke.points[i][1]);
+      }
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 /**
@@ -587,7 +663,7 @@ function rebuildDoneCache(
     if (step) {
       for (const stroke of step.strokes) {
         if (isPatternFillStroke(stroke)) {
-          if (playFills) renderPatternFillStroke(ctx, stroke);
+          if (playFills) renderPatternFillStrokeWithOpacity(ctx, stroke);
           continue;
         }
         renderStroke(ctx, stroke, 1, '#000', false);
@@ -624,7 +700,7 @@ function rebuildOutlineCache(
     for (const stroke of step.strokes) {
       if (isPatternFillStroke(stroke)) {
         // 填色步骤的引导形态 = 淡色块（playFills 关时不显示填充内容，整步不画）
-        if (playFills) renderPatternFillStroke(ctx, stroke);
+        if (playFills) renderPatternFillStrokeWithOpacity(ctx, stroke);
         continue;
       }
       renderStroke(ctx, stroke, 1, '#333', false);
@@ -1402,7 +1478,7 @@ function renderCurrentStep(
   if (stepProgress >= 1) {
     for (const stroke of strokes) {
       if (isPatternFillStroke(stroke)) {
-        if (playFills) renderPatternFillStroke(ctx, stroke);
+        if (playFills) renderPatternFillStrokeWithOpacity(ctx, stroke);
         continue;
       }
       renderStroke(ctx, stroke, 1, '#000', false);
@@ -1426,7 +1502,7 @@ function renderCurrentStep(
       for (let i = 0; i < completedStrokes; i++) {
         const s = strokes[i];
         if (isPatternFillStroke(s)) {
-          if (playFills) renderPatternFillStroke(ctx, s);
+          if (playFills) renderPatternFillStrokeWithOpacity(ctx, s);
           continue;
         }
         renderStroke(ctx, s, 1, '#000', false);
@@ -1434,7 +1510,7 @@ function renderCurrentStep(
       if (completedStrokes < strokes.length) {
         const current = strokes[completedStrokes];
         if (isPatternFillStroke(current)) {
-          if (playFills) renderPatternFillStroke(ctx, current);
+          if (playFills) renderPatternFillStrokeWithOpacity(ctx, current);
         } else {
           renderStroke(ctx, current, currentStrokeProgress, PLAY_STROKE_COLOR, true);
         }
@@ -1460,7 +1536,7 @@ function renderCurrentStep(
       for (let i = 0; i < completedStrokes; i++) {
         const s = strokes[i];
         if (isPatternFillStroke(s)) {
-          if (playFills) renderPatternFillStroke(ctx, s);
+          if (playFills) renderPatternFillStrokeWithOpacity(ctx, s);
           continue;
         }
         renderStroke(ctx, s, 1, '#000', false);
@@ -1470,7 +1546,7 @@ function renderCurrentStep(
         if (isPatternFillStroke(current)) {
           // 零长度笔画位于弧长位置 accumulatedLength：进度位置到达/越过它才出现
           // （避免"后面的线还没长到，填充却先冒出来"）
-          if (targetLength >= accumulatedLength && playFills) renderPatternFillStroke(ctx, current);
+          if (targetLength >= accumulatedLength && playFills) renderPatternFillStrokeWithOpacity(ctx, current);
         } else {
           renderStroke(ctx, current, currentStrokeProgress, PLAY_STROKE_COLOR, true);
         }

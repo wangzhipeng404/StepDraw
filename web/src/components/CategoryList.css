@@ -101,11 +101,23 @@
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
   cursor: pointer;
   transition: transform 0.2s, box-shadow 0.2s;
+  /* 长按进入排序页：禁掉移动端长按的系统行为（文字选择/图片放大镜/弹出菜单），
+     否则 500ms 长按会被系统手势打断 */
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .drawing-card:hover {
   transform: translateY(-4px);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
+}
+
+/* 长按进入步骤排序：按压中的视觉反馈（立即生效，不等 0.2s 过渡） */
+.drawing-card.pressed {
+  transition: transform 0.05s;
+  transform: scale(0.96);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15);
 }
 
 .drawing-thumbnail {

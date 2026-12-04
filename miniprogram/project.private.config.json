@@ -2,7 +2,7 @@
   "description": "这是全局配置文件，请不要修改",
   "version": "1.0.0",
   "compileType": "miniprogram",
-  "libVersion": "3.18.0",
+  "libVersion": "3.18.1",
   "appid": "wx3bb7906ce4662a9c",
   "projectname": "StepDraw",
   "condition": {

@@ -33,17 +33,31 @@ function isPatternFillStroke(stroke) {
     && stroke.fill !== 'none';
 }
 
-// 一个笔画的播放时长长度：填色步骤记 0（整块出现、不占时长），普通笔画 = 点列弧长。
+// 一个笔画的播放时长长度：填色步骤记 0（整块出现、不占时长），普通笔画 = 弧长
+// （新格式优先用转换器预计算的 d 总长 stroke.length，曲线弧长比折线弦长更接近
+// 真实手感；缺省回退 points 折线弧长）。与 web 端 getStrokePlayLength 一致。
 function getStrokePlayLength(stroke) {
   if (isPatternFillStroke(stroke)) return 0;
+  if (typeof stroke.length === 'number' && stroke.length > 0) return stroke.length;
   return getStrokeLength(stroke);
 }
 
-// 画一个填色步骤：按 points 多边形填充 fill 色（viewBox 坐标系，调用方已 apply 变换）。
+// 画一个填色步骤：viewBox 坐标系，调用方已 apply 变换。
+// 新格式优先用 d 走 Path2D（真曲线 + fillRule 正确挖洞），旧格式走 points 多边形。
 // 整块填充、不描边（与 web 端 renderPatternFillStroke 一致）。
+// 注意：不碰 globalAlpha——半透明度由 renderPatternFillStrokeWithOpacity 统一设置。
 function renderPatternFillStroke(ctx, stroke) {
   const color = stroke.fill || stroke.color;
-  if (!color || color === 'none' || !Array.isArray(stroke.points) || stroke.points.length < 3) return;
+  if (!color || color === 'none') return;
+  const path = getStrokePath(ctx, stroke);
+  if (path) {
+    ctx.fillStyle = color;
+    if (fillStrokePath(ctx, path, stroke.fillRule)) return;
+    // Path2D 填充失败（个别基础库）-> 回退 points 多边形，保证不丢画面
+    if (!Array.isArray(stroke.points) || stroke.points.length < 3) return;
+  } else if (!Array.isArray(stroke.points) || stroke.points.length < 3) {
+    return;
+  }
   ctx.fillStyle = color;
   ctx.beginPath();
   ctx.moveTo(stroke.points[0][0], stroke.points[0][1]);
@@ -54,6 +68,16 @@ function renderPatternFillStroke(ctx, stroke) {
   ctx.fill();
 }
 
+// 填色笔画的播放渲染入口：应用新格式的 stroke.opacity（半透明图层叠加）
+// 后调 renderPatternFillStroke，再恢复（与 web 端一致）。
+function renderPatternFillStrokeWithOpacity(ctx, stroke) {
+  const opacity = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
+  ctx.save();
+  if (opacity < 1) ctx.globalAlpha *= opacity;
+  renderPatternFillStroke(ctx, stroke);
+  ctx.restore();
+}
+
 // 一笔一笔 StepDraw - 小程序展示模式页
 // 入口一：长按分类卡片（?id=xxx），进入即自动播放绘制动画
 // 入口二：详情页"放映"按钮，globalData.replayPayload 携带 {drawing, userActions, id}，
@@ -61,6 +85,7 @@ function renderPatternFillStroke(ctx, stroke) {
 //         笔画按弧长生长，填充直接填入（无生长动画），填充垫在图案黑线之下
 const config = require('../../config');
 const { tintMask } = require('../../utils/fill');
+const { getStrokePath, fillStrokePath } = require('../../utils/strokePath');
 
 Page({
   data: {
@@ -111,13 +136,14 @@ Page({
 
   // ========== 录制：长按画布唤出右下角按钮 -> 点按钮 -> 询问 -> 把这段播放存成视频 ==========
   // 架构（与可见播放完全解耦）：录制是一个自包含的"从头模拟渲染 + 逐帧捕获"循环。
-  //   场景画在【离屏 WebGL 画布】上（离屏 canvas 能稳定拿到 webgl 上下文；页面内 <canvas>
-  //   节点拿不到 —— 之前误报"设备不支持"的根因），渲染进度用独立的 _rec 模拟状态从 0 推进。
-  //   每帧 await requestFrame() 后再画下一帧（官方文档示例的节奏：requestFrame 决定输出帧）。
-  //   用户【不需要】盯着看录制过程：可见页照常自己播，离屏录制跑自己的进度，两者时长相同
-  //   （同一套速度逻辑），渲染循环播完 -> stop -> 存相册。
-  _recorder: null,        // wx.createMediaRecorder 实例（WebGL 录制器）
-  _recordMirror: null,    // 录制画布 {canvas(离屏WebGL), gl, prog, tex, ctx(2D场景), width, height}
+  //   场景画在【正方形离屏 2D 画布】上（边长 = min(画布宽,高) = 图案所在正方形边长），
+  //   渲染进度用独立的 _rec 模拟状态从 0 推进。每帧 await requestFrame() 后再画下一帧
+  //   （手动模式：requestFrame 决定输出帧）。用户【不需要】盯着看录制过程：可见页照常自己播
+  //   （录制期间暂停），离屏录制跑自己的进度（同一套速度逻辑），渲染循环播完 -> stop -> 存相册。
+  //   为何用 2D 离屏而非离屏 WebGL 镜像：旧架构把 2D 场景经 texImage2D 传成 WebGL 纹理供录制器
+  //   采，start() 后 drawing buffer 静默冻结 -> 录出全黑（实机已排除）；2D 画布位图永远新鲜。
+  _recorder: null,        // wx.createMediaRecorder 实例（对着正方形离屏 2D 画布）
+  _recordMirror: null,    // 录制画布 {canvas(离屏2D正方形), sceneCanvas, sceneCtx, gl:null, width, height}
   _recording: false,      // start 成功后为 true；请求 stop 时立刻置 false（兼作防重复 stop 的闸）
   _recordStarting: false, // start() 的 await 窗口内为 true，防二次进入
   _recordDiscard: false,  // 点按钮取消 = true，stop 回来后丢弃不存相册
@@ -125,6 +151,10 @@ Page({
   _recMaxDurSec: 600,     // 录制器兜底时长上界（秒），同时用作渲染循环的超时保护
   _recDone: false,        // 渲染循环已到达终点（定格收尾用）
   _recErr: null,          // 渲染循环捕获的错误信息（非空 = 异常终止，丢弃不存）
+  // 可见画布(W×H) -> 正方形录制画布(recSize×recSize) 的平移量：图案在可见画布里以
+  // min(W,H) 为边长居中，录成正方形时只需平掉四周留白，图案/用户内容即严格对齐（最大化）。
+  _recShiftX: 0,
+  _recShiftY: 0,
 
   onLoad(options) {
     const drawingId = options.id ? decodeURIComponent(options.id) : '';
@@ -174,8 +204,7 @@ Page({
       if (!res[0]) return;
 
       const canvas = res[0].node;
-      // 取整：WebGL 的 texImage2D/viewport 收 GLsizei，getImageData 与它的舍入若不一致
-      // 会导致上传偶发静默失败（"前几帧好、后面坏"的一类隐患）
+      // 取整：画布 backing store 用整数尺寸（避免取整不一致导致 drawImage/getImageData 边界问题）
       canvas.width = Math.floor(res[0].width);
       canvas.height = Math.floor(res[0].height);
 
@@ -404,15 +433,46 @@ Page({
 
   drawStroke(ctx, stroke, progress, color, isCurrent, userScale) {
     const points = stroke.points;
-    if (points.length < 2) return;
+    const path = getStrokePath(ctx, stroke);
+    if (points.length < 2 && !path) return;
 
     // 填色步骤：整块填色、不描边（不随 progress 生长）。playFills 关时整步不画。
     // 覆盖本方法所有调用点（已完成缓存 / 轮廓底图 / 当前步动画 / 录制路径）。
     if (isPatternFillStroke(stroke)) {
-      if (this.data.playFills) renderPatternFillStroke(ctx, stroke);
+      if (this.data.playFills) renderPatternFillStrokeWithOpacity(ctx, stroke);
       return;
     }
 
+    // 原生 SVG 路径（新格式 d）：Path2D 直接吃真曲线。
+    // progress=1 时整条 stroke(path)；progress<1 走 points 折线前缀
+    // （同 web 端 renderStroke 的取舍）。stroke(path) 个别基础库若抛错，
+    // 回退 points 折线整条画（不 return、落到下方），保证这条笔不丢。
+    if (path && progress >= 1) {
+      ctx.save();
+      const opacity = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
+      if (opacity < 1) ctx.globalAlpha *= opacity;
+      ctx.strokeStyle = color;
+      // 原始图案笔画按 viewBox 比例转换
+      ctx.lineWidth = stroke.width / this.canvasWidth * 256;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      let ok = false;
+      try {
+        ctx.stroke(path);
+        ok = true;
+      } catch (e) {
+        ok = false;
+      }
+      ctx.restore();
+      if (ok) return;
+      if (points.length < 2) return;
+    }
+
+    if (points.length < 2) return;
+
+    const opacity = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
+    ctx.save();
+    if (opacity < 1) ctx.globalAlpha *= opacity;
     ctx.beginPath();
     ctx.strokeStyle = color;
     // 原始图案笔画按 viewBox 比例转换
@@ -422,11 +482,11 @@ Page({
 
     if (isCurrent && progress < 1) {
       // 进度为 0 时不绘制（零长度线段 + round 线帽会画出一个起点圆点）
-      if (progress <= 0) return;
+      if (progress <= 0) { ctx.restore(); return; }
 
       // 按进度绘制（基于长度而非点数）
       const totalLength = this.getStrokeLength(points);
-      if (totalLength === 0) return;
+      if (totalLength === 0) { ctx.restore(); return; }
 
       const targetLength = progress * totalLength;
       let accumulatedLength = 0;
@@ -460,6 +520,7 @@ Page({
     }
 
     ctx.stroke();
+    ctx.restore();
   },
 
   // 计算笔画的总长度
@@ -870,100 +931,72 @@ Page({
     this.startPlay();
   },
 
-  // 创建录制画布：离屏 WebGL canvas（wx.createOffscreenCanvas({type:'webgl'})）。
-  // 页面里只留一张 2D 画布（播放/录制场景），WebGL 录制画布离屏创建——
-  // 实机验证过直传 canvas 纹理源后离屏同样可用，且页面更干净。
-  // 场景画在【可见 2D 画布】（outlineCanvas），texImage2D 直接以它为纹理源
-  // （_probeCanvasTexture 探测支持性），省掉 getImageData 的 GPU→CPU→GPU 往返。
+  // 创建录制画布：正方形【离屏 2D canvas】（wx.createOffscreenCanvas({type:'2d'})）。
+  // 边长 recSize = min(画布宽, 画布高) —— 正是可见页里图案所在的"正方形"边长（getTransform
+  // 用同一公式把图案限制在以 min(W,H) 为边长的居中正方形内）。所以录制画布 = 图案完整区域，
+  // 去掉可见页的上下留白，内容天然居中、最大化（用户诉求：正方形画布、内容居中最大化）。
+  // 为什么是 2D 离屏而不是离屏 WebGL 镜像（旧架构）：旧架构把 2D 场景经 texImage2D 传成
+  // WebGL 纹理供录制器采，start() 后 drawing buffer 静默冻结 -> 录出全黑（实机已排除）。
+  // 2D 离屏画布位图永远新鲜（直接路径/drawImage 绘制），录制器采到的一定是刚画上去的内容，
+  // 且 createMediaRecorder 对离屏 2D canvas 的采样与页面内可见 canvas 同机制（都读 canvas 位图）。
+  // 用户内容对齐：可见画布(W×H) 与录制正方形(recSize×recSize) 原点都朝左上角对齐，图案在
+  // 两者中都以 recSize 为边长居中 -> 平移量 (0, (H-recSize)/2) 把可见坐标系原样搬进正方形
+  // （横屏/宽屏 W>H 时图案左右也有留白，平移量含 (W-recSize)/2）。录制帧统一先 setTransform
+  // 平移再按可见坐标绘制，图案与用户笔画/填充严格对齐（见 _renderRecordFrame）。
   // 返回 {ok, mirror, reason}：失败带具体原因，调用方如实上报（不笼统说"不支持"）。
-  async buildRecordMirror() {
+  buildRecordMirror() {
     const w = this.canvasWidth, h = this.canvasHeight;
     if (!w || !h) return { ok: false, reason: '画布尺寸未就绪' };
+    const recSize = Math.floor(Math.min(w, h));
 
-    let glCanvas;
+    let recCanvas;
     try {
-      glCanvas = wx.createOffscreenCanvas({ type: 'webgl', width: w, height: h });
+      recCanvas = wx.createOffscreenCanvas({ type: '2d', width: recSize, height: recSize });
     } catch (e) {
-      console.warn('[record] createOffscreenCanvas(webgl) 异常', e);
+      console.warn('[record] createOffscreenCanvas(2d) 异常', e);
       return { ok: false, reason: '创建离屏画布失败' };
     }
-    if (!glCanvas) return { ok: false, reason: '创建离屏画布失败' };
-
-    // preserveDrawingBuffer：录制器在 requestFrame() 时读 drawing buffer，
-    // 不开则该 buffer 在合成后被清（表现为"画面冻结/空白"）。
-    let gl;
+    if (!recCanvas) return { ok: false, reason: '创建离屏画布失败' };
+    // 显式锁定位图尺寸（个别基础库 options 里的宽高可能没被采纳），避免尺寸偏差
+    recCanvas.width = recSize;
+    recCanvas.height = recSize;
+    let ctx;
     try {
-      gl = glCanvas.getContext('webgl', { preserveDrawingBuffer: true });
+      ctx = recCanvas.getContext('2d');
     } catch (e) {
-      console.warn('[record] getContext(webgl) 异常', e);
-      gl = null;
+      console.warn('[record] getContext(2d) 异常', e);
+      ctx = null;
     }
-    if (!gl) return { ok: false, reason: 'WebGL 上下文创建失败' };
-    let attrs = null;
-    try { attrs = gl.getContextAttributes(); } catch (e) { /* 忽略 */ }
-    console.log('[record] 离屏 WebGL preserveDrawingBuffer=' +
-      (attrs ? attrs.preserveDrawingBuffer : 'unknown'));
-    console.log('[record] 使用离屏 WebGL 画布录制');
+    if (!ctx) return { ok: false, reason: '2D 上下文创建失败' };
 
-    // 全屏四边形 shader：采样 uTex 铺满屏幕
-    const VERT = 'attribute vec4 aPos;varying vec2 vUV;void main(){vUV=aPos.zw;gl_Position=vec4(aPos.xy,0.,1.);}';
-    const FRAG = ['precision mediump float;', 'uniform sampler2D uTex;', 'varying vec2 vUV;', 'void main(){gl_FragColor=texture2D(uTex,vUV);}'].join('\n');
-    const mkShader = (type, src) => {
-      const sh = gl.createShader(type);
-      gl.shaderSource(sh, src);
-      gl.compileShader(sh);
-      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-        console.warn('[record] shader 编译失败', gl.getShaderInfoLog(sh));
-        return null;
+    // 可见(W×H) -> 录制正方形(recSize×recSize) 的平移量：把四周留白平掉，图案/用户内容居中
+    this._recShiftX = (w - recSize) / 2;
+    this._recShiftY = (h - recSize) / 2;
+    console.log('[record] 正方形离屏 2D 录制 size=' + recSize +
+      ' shift=(' + this._recShiftX + ',' + this._recShiftY + ')');
+
+    return {
+      ok: true,
+      mirror: {
+        canvas: recCanvas,
+        sceneCanvas: recCanvas,
+        sceneCtx: ctx,
+        gl: null,           // 2D 直录：无 WebGL 纹理上传（旧架构全黑的病根已移除）
+        width: recSize,
+        height: recSize
       }
-      return sh;
     };
-    const vs = mkShader(gl.VERTEX_SHADER, VERT);
-    const fs = mkShader(gl.FRAGMENT_SHADER, FRAG);
-    if (!vs || !fs) return { ok: false, reason: 'shader 编译失败' };
-
-    const prog = gl.createProgram();
-    gl.attachShader(prog, vs);
-    gl.attachShader(prog, fs);
-    gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-      console.warn('[record] program 链接失败', gl.getProgramInfoLog(prog));
-      return { ok: false, reason: 'shader 链接失败' };
-    }
-
-    const buf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
-      -1, -1, 0, 1,
-      1, -1, 1, 1,
-      -1, 1, 0, 0,
-      1, 1, 1, 0
-    ]), gl.STATIC_DRAW);
-    const aPos = gl.getAttribLocation(prog, 'aPos');
-    const uTex = gl.getUniformLocation(prog, 'uTex');
-    gl.useProgram(prog);
-    gl.enableVertexAttribArray(aPos);
-    gl.vertexAttribPointer(aPos, 4, gl.FLOAT, false, 0, 0);
-    gl.uniform1i(uTex, 0);
-    gl.viewport(0, 0, w, h);
-
-    const tex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-
-    // 场景绘制目标（可见 2D 画布）在 startRecording 里挂进来（mirror.sceneCanvas/sceneCtx）。
-    // 纹理源直接传 sceneCanvas（texImage2D 直传，省 getImageData 往返），不再需要 scratch。
-
-    return { ok: true, mirror: { canvas: glCanvas, gl, prog, tex, width: w, height: h } };
   },
 
-  // 把模拟进度合成到【可见 2D 画布】（sceneCtx，播放同源、真机可靠）。每帧只做"3 张增量层
-  // drawImage + 最多 1 笔生长笔画"，不重画已完成内容。坐标/变换与可见画布一致（同一
-  // getTransform），录出来和页面看的一样。层次（由下至上）：
-  //   fillLayer(白底+填充) -> lineLayer(已完成图案步骤) -> 生长中的图案笔画 -> userLayer(用户笔画)
+  // 把模拟进度合成到【正方形离屏 2D 画布】（sceneCtx）。每帧只做"3 张增量层
+  // drawImage + 最多 1 笔生长笔画"，不重画已完成内容。
+  // 关键：所有场景内容（增量层 / 图案笔画 / 用户笔画）都是按【可见画布 W×H 坐标系】
+  // 画在层上的（getTransform 把图案以 min(W,H) 为边长居中放进 W×H）。录制画布是
+  // recSize×recSize 的正方形（recSize=min(W,H)），所以要先把基准变换平移到
+  // (-shiftX,-shiftY)，把可见画布居中那块正方形"裁"进录制画布原点 —— 图案/用户内容
+  // 即严格对齐且居中最大化（横竖屏都对：横屏 W>H 时 shiftX>0 也平掉左右留白）。
+  // 层次（由下至上）：fillLayer(白底+填充) -> lineLayer(已完成图案步骤)
+  //   -> 生长中的图案笔画 -> userLayer(用户笔画)
   _renderRecordFrame(sim) {
     const m = this._recordMirror;
     if (!m || !m.sceneCtx || !this.data.drawing) return;
@@ -971,7 +1004,8 @@ Page({
     const w = m.width, h = m.height;
     const drawing = this.data.drawing;
 
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    // 基准变换：平移到正方形录制画布，平掉可见画布四周留白（居中裁剪，见方法注释）
+    ctx.setTransform(1, 0, 0, 1, -this._recShiftX, -this._recShiftY);
     // 白底 + 已到达的填充（填充垫在图案线之下，涂色本效果）
     ctx.drawImage(sim.fillLayer, 0, 0);
     // 已完成的图案步骤
@@ -1014,137 +1048,52 @@ Page({
     }
   },
 
-  // 把场景内容传成 WebGL 纹理并画全屏四边形，供录制器在 requestFrame() 时捕获。
-  // 两条上传路径：
-  //   A) texImage2D 直传 2D canvas 对象（m.texCanvas）：GPU 直接读 2D 画布，省掉
-  //      getImageData 的 GPU→CPU→GPU 往返（~58MB/s，持续跑会触发节流→~1s 后停更，
-  //      实机已定位到这一步）。是否支持在 startRecording 里探测后决定。
-  //   B) 回退 getImageData（部分基础库不支持 canvas 直传时）。
-  // 返回场景位图指纹（诊断用）：画面在动则逐帧变化、停住则不变。
+  // 诊断用：采样场景画布（录制器采的就是这张 2D 画布）算位图指纹。
+  // 画面在动则逐帧变化、停住则不变。2D 直录没有 WebGL 纹理上传，录制器直接读画布
+  // 位图，所以"场景指纹在动"即"录制器采到在动"，无需再单独 readPixels 读 WebGL。
+  // 步长 32=每 8 像素一点采样，细线条也能采到；节流 500ms 防止与日志窗口 1s 相位锁死。
   _captureRecordFrame() {
     const m = this._recordMirror;
-    if (!m || !m.gl || !m.sceneCtx) return 0;
-    const gl = m.gl;
-    const w = m.width, h = m.height;
-    let fp = 0;
-
-    gl.useProgram(m.prog);
-    gl.bindTexture(gl.TEXTURE_2D, m.tex);
-    if (m.texCanvas) {
-      // 路径 A：直接以 2D canvas 为纹理源（零 CPU 往返）。朝向同前：canvas 原点在左上，
-      // v=0 对应顶边，无需 FLIP_Y。
-      try {
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, m.sceneCanvas);
-      } catch (e) {
-        // 个别机型中途抛错：降级到 getImageData 路径，保证画面不丢
-        m.texCanvas = false;
-        console.warn('[record] texImage2D(canvas) 异常，降级 getImageData', e);
-      }
-      if (!m.texCanvas) {
-        const img = m.sceneCtx.getImageData(0, 0, w, h);
-        const px = img.data;
-        for (let i = 0; i < px.length; i += 64 * 4) fp = (Math.imul(fp, 31) + px[i]) | 0;
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE,
-          new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength));
-      }
-    } else {
-      // 路径 B：getImageData（同时算场景指纹供诊断）
-      const img = m.sceneCtx.getImageData(0, 0, w, h);
-      const px = img.data;
-      for (let i = 0; i < px.length; i += 64 * 4) fp = (Math.imul(fp, 31) + px[i]) | 0;
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE,
-        new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength));
-    }
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-
-    // GL 错误检查（前几次都打，静默失败是问题核心，不能只记一次）
-    const err = gl.getError();
-    if (err !== gl.NO_ERROR && m._glErrCount < 5) {
-      console.warn('[record] GL 错误 0x' + err.toString(16) + '（' + (m.texCanvas ? 'canvas直传' : 'getImageData') + '）');
-      m._glErrCount = (m._glErrCount || 0) + 1;
-    }
-    // 直传路径不做 getImageData（零往返），无场景像素可读，返回 -1 表示"未采样"
-    return m.texCanvas ? -1 : fp;
-  },
-
-  // 能力探测：texImage2D 是否接受 2D canvas 作为纹理源（部分基础库支持、部分静默失败/抛错）。
-  // 探测后 readPixels 读回校验真的画上了（不只看 getError，防"接受但渲染黑帧"）。
-  _probeCanvasTexture(m) {
-    const gl = m.gl, w = m.width, h = m.height;
-    let ok = false;
+    if (!m || !m.sceneCtx) return 0;
+    const now = Date.now();
+    if (m._lastFpAt && now - m._lastFpAt < 500) return m._lastFp || 0;
     try {
-      gl.useProgram(m.prog);
-      gl.bindTexture(gl.TEXTURE_2D, m.tex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, m.sceneCanvas);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      if (gl.getError() === gl.NO_ERROR) {
-        // 读回中心一小块：非全黑即认为生效（场景是白底+黑线，中心几乎不会是纯黑空帧）
-        const px = new Uint8Array(8 * 8 * 4);
-        gl.readPixels(w >> 1, h >> 1, 8, 8, gl.RGBA, gl.UNSIGNED_BYTE, px);
-        let s = 0;
-        for (let i = 0; i < px.length; i++) s += px[i];
-        ok = s > 0;
-        console.log('[record] texImage2D(canvas) 探测 readPixels 总和=' + s);
-      }
+      const img = m.sceneCtx.getImageData(0, 0, m.width, m.height);
+      const px = img.data;
+      let fp = 0;
+      for (let i = 0; i < px.length; i += 32) fp = (Math.imul(fp, 31) + px[i]) | 0;
+      m._lastFp = fp;
+      m._lastFpAt = now;
+      return fp;
     } catch (e) {
-      ok = false;
+      return 0;
     }
-    console.log('[record] texImage2D(canvas) 支持=' + ok);
-    return ok;
   },
 
-  // 每秒诊断用：readPixels 读回 WebGL 画布（= 录制器真正捕获的内容）多处，算指纹。
-  // 与"场景指纹"对照：场景在动但 WebGL 停滞 = 上传/draw 停更（本次病位）。
-  _glReadFp(m) {
-    const gl = m.gl, w = m.width, h = m.height;
-    let fp = 0;
-    const buf = new Uint8Array(8 * 8 * 4);
-    const pts = [[w >> 1, h >> 1], [w >> 2, h >> 2], [(w * 3) >> 2, (h * 3) >> 2],
-      [w >> 1, h >> 2], [(w * 3) >> 2, h >> 2]];
-    for (let k = 0; k < pts.length; k++) {
-      try { gl.readPixels(pts[k][0], pts[k][1], 8, 8, gl.RGBA, gl.UNSIGNED_BYTE, buf); }
-      catch (e) { continue; }
-      for (let i = 0; i < buf.length; i += 16) fp = (Math.imul(fp, 31) + buf[i]) | 0;
-    }
-    return fp;
-  },
-
-  // 诊断日志：每秒汇总一次——抓帧数 + 场景指纹 + WebGL 画布指纹 + 模拟进度。
-  // 场景侧：getImageData 路径算场景位图指纹（fp）；直传路径零往返、不读场景像素（fp=-1），
-  //         此时场景是否更新直接看 WebGL 指纹（读回的就是场景内容）。
-  // WebGL 侧：readPixels 读回录制画布（= 录制器真正捕获的内容）。
-  //   WebGL 在动 & 进度在推进   -> 正常，视频应完整
-  //   WebGL【停滞】& 进度在推进 -> 上传/draw 停更
-  //   进度停滞                  -> 模拟推进问题（renderTick）
+  // 诊断日志：每秒汇总一次——抓帧数 + 场景指纹 + 模拟进度。
+  //   场景在动 & 进度在推进   -> 正常，视频应完整
+  //   场景【停滞】& 进度在推进 -> 场景没画上去（renderTick/_renderRecordFrame 问题）
+  //   进度停滞                  -> 模拟推进问题（_renderTick）
   _logRecordFrame(fp) {
     const now = Date.now();
     let cur = this._recLog;
-    const noSceneFp = fp === -1; // 直传路径：没有场景位图指纹
     if (!cur || now - cur.at >= 1000) {
-      // 读到"当前"WebGL 画布指纹（= 录制器捕获的内容）。"上一窗口 WebGL 是否变化"
-      // = 当前 vs 上一边界存下的基准 cur.glRef（每秒才 readPixels 一次，平时不读省开销）。
-      let glFp = null;
-      if (this._recordMirror) {
-        try { glFp = this._glReadFp(this._recordMirror); } catch (e) { glFp = null; }
-      }
-      const glChanged = !!(cur && glFp !== null && cur.glRef !== null && glFp !== cur.glRef);
       if (cur && this._rec) {
         const sim = this._rec;
-        const scene = noSceneFp ? '直传不采样' : (cur.changed ? '在动' : '【停滞】');
+        const scene = (cur.changed ? '在动' : '【停滞】');
         console.log(
           '[record] 上1s ' + cur.count + '帧, 场景' + scene +
-          ', WebGL' + (glChanged ? '在动' : '【停滞】') +
           ' | ' + sim.phase + ' step=' + sim.step +
           (sim.phase === 'pattern'
             ? ' 进度' + (sim.stepPx / (sim.stepLengths[sim.step] || 1)).toFixed(2)
             : ' uIndex=' + sim.uIndex)
         );
       }
-      // 建新窗口：带上当次 WebGL 指纹作下次的比较基准；场景指纹以本次 fp 起步（-1 表示不采样）
-      this._recLog = { at: now, count: 0, lastFp: fp, changed: false, glRef: glFp, glChanged: false };
+      // 建新窗口：场景指纹以本次 fp 起步
+      this._recLog = { at: now, count: 0, lastFp: fp, changed: false };
     }
     cur = this._recLog;
-    if (!noSceneFp && cur.lastFp !== null && cur.lastFp !== -1 && fp !== cur.lastFp) cur.changed = true;
+    if (cur.lastFp !== null && fp !== cur.lastFp) cur.changed = true;
     cur.lastFp = fp;
     cur.count += 1;
   },
@@ -1287,8 +1236,8 @@ Page({
   },
 
   // 自包含渲染 + 捕获循环（录制主体）。手动模式（fps:0）下循环自己当"时钟"：
-  //   await requestFrame()  —— 同步捕获当前 WebGL 画面写进视频帧（不节流）
-  //   render()              —— 推进一帧模拟并上传（供下一次捕获）
+  //   await requestFrame()  —— 同步捕获当前 2D 画面写进视频帧（不节流）
+  //   render()              —— 推进一帧模拟并把场景画进正方形离屏画布（供下一次捕获）
   //   补睡到帧间隔          —— 节流在此（20fps），视频时长 = 帧数/20 = 播放时长，不会偏快
   // 整个循环墙钟超 _recMaxDurSec 强制结束（绝不卡死/无限循环）。
   // 与可见播放互不影响；取消（_recording=false）时静默退出（_stopRecording 已收尾）。
@@ -1320,7 +1269,7 @@ Page({
           break;
         }
 
-        // 捕获当前 WebGL 画面（手动模式：同步写一帧进视频，不节流）
+        // 捕获当前 2D 画面（手动模式：同步写一帧进视频，不节流）
         const frame = await this._requestFrame();
         if (cancelled()) return;
         if (frame === false) { this._recErr = 'requestFrame 失败'; break; }
@@ -1338,19 +1287,11 @@ Page({
           break;
         }
 
-        // 推进一帧模拟并画场景 + 上传（供下一次捕获）
+        // 推进一帧模拟并画场景（2D 直录：录制器直接读这张画布位图，无纹理上传）
         try {
           this._renderTick();
           const fp = this._captureRecordFrame();
           this._logRecordFrame(fp);
-          // GL 上下文丢失（静默失效的头号来源）：录制器绑定的上下文已废，重建能否让录制器
-          // 跟着走没有文档保证，索性丢弃让用户重试（日志已标明原因，好定位）。
-          const m = this._recordMirror;
-          if (m && m.gl && m.gl.isContextLost && m.gl.isContextLost()) {
-            console.warn('[record] WebGL 上下文丢失，终止本次录制');
-            this._recErr = 'WebGL 上下文丢失';
-            break;
-          }
         } catch (e) {
           console.warn('[record] 渲染一帧失败', e);
           this._recErr = '渲染失败：' + (e && e.message || e);
@@ -1381,17 +1322,11 @@ Page({
     }
   },
 
-  // 释放录制资源（取消 / 失败 / 结束后）
+  // 释放录制资源（取消 / 失败 / 结束后）。2D 离屏画布无 GL 资源需手动释放（JS 垃圾回收），
+  // 这里只清引用，避免离屏 canvas 长驻内存。
   releaseRecordMirror(mirror) {
-    const m = mirror || this._recordMirror;
-    if (!m || !m.gl) {
-      this._recordMirror = null;
-      return;
-    }
-    try {
-      m.gl.deleteTexture(m.tex);
-      m.gl.deleteProgram(m.prog);
-    } catch (e) { /* 忽略 */ }
+    // 参数未用时走 this._recordMirror；保留参数签名兼容各调用点
+    void mirror;
     this._recordMirror = null;
   },
 
@@ -1430,10 +1365,13 @@ Page({
     // 增量层：fillLayer=白底+已到达填充（图案线之下）、lineLayer=已完成图案步骤、
     // userLayer=已完成用户笔画（图案线之上）。每帧只合成这三层 + 一笔生长笔画，
     // 帧成本恒定不随图案长度增长（每帧重画全部笔画是掉到十几 fps 的主因）。
+    // 注意：这三层都是按【可见画布 W×H 坐标系】画的（见 _renderRecordFrame 的基准平移），
+    // 所以白底要铺满整个 W×H（而非录制正方形 recSize×recSize）——否则平移到正方形后
+    // 正方形角落会透出透明（视频出现黑边）。createLayer 返回的就是 W×H 尺寸的层。
     const fillLayer = this.createLayer();
     const fillLayerCtx = fillLayer.getContext('2d');
     fillLayerCtx.fillStyle = '#FFFFFF';
-    fillLayerCtx.fillRect(0, 0, mirror.width, mirror.height);
+    fillLayerCtx.fillRect(0, 0, this.canvasWidth, this.canvasHeight);
     const lineLayer = this.createLayer();
     const userLayer = this.createLayer();
     this._rec = {
@@ -1456,25 +1394,40 @@ Page({
     this._recSpeed = this.data.speed;   // 录制期间固定速度（页面没有速度入口，锁住防意外）
     this._recLastTick = Date.now();     // 上次推进模拟的墙钟时间戳（按真实时间推进进度）
 
-    // 场景绘制目标 = 【可见 2D 画布】（播放一直在用它、真机证明可靠）。2D 画布常驻可见、
-    // 永远不做透明度切换——不可见/透明画布的位图不保证继续合成，是"录到 1 秒就冻住"的
-    // 头号嫌疑（实机日志"场景停滞、进度在推进"即此形态）。读取端直接 sceneCtx.getImageData()
-    // 读 context 自己的位图，不经过画布合成，读到的必是刚画上去的最新帧。
-    if (this.outlineCanvas && this.outlineCtx) {
-      mirror.sceneCanvas = this.outlineCanvas;
-      mirror.sceneCtx = this.outlineCtx;
-    } else {
+    // 场景绘制目标 = buildRecordMirror 里已挂好的【正方形离屏 2D 画布】（mirror.sceneCtx）。
+    // 可见画布保持原样照常播（录制期间暂停），不与录制渲染互踩；录制器只采这张离屏正方形。
+    if (!mirror.sceneCtx) {
       this._recordStarting = false;
       return;
     }
-    // 能力探测：texImage2D 直传 2D canvas（跳过 getImageData 的 GPU→CPU→GPU 往返，
-    // 持续 ~58MB/s 是"~1s 后 WebGL 停更"的头号嫌疑）。支持则走直传，否则回退 getImageData。
-    // 首帧场景先画一次（探测要读到非空内容）
-    this._renderRecordFrame(this._rec);
-    mirror.texCanvas = this._probeCanvasTexture(mirror);
 
-    // 暂停可见播放：它的定时器也在往 outlineCanvas 上画，必须停掉避免与录制渲染互踩。
-    // 记录暂停状态，录完 _restoreVisiblePlay 恢复（从当前进度续播）。
+    // 首帧健康检查：画一帧（白底）并 getImageData 读回校验离屏 2D 画布真的"可画可读"。
+    // 这是录制器能采到内容的前提——若个别基础库的离屏 canvas 位图读不到/全 0，提前中止并
+    // 给出具体原因，避免录出一段静默全黑的视频（旧架构正是静默全黑，难定位）。
+    this._renderRecordFrame(this._rec);
+    let probeOk = false, probeSum = 0;
+    try {
+      const pi = mirror.sceneCtx.getImageData(0, 0, mirror.width, mirror.height);
+      const pd = pi.data;
+      for (let i = 0; i < pd.length; i += 256) probeSum += pd[i];
+      probeOk = probeSum > 0;
+    } catch (e) {
+      console.warn('[record] 离屏 2D 画布 getImageData 失败', e);
+    }
+    console.log('[record] 首帧校验 probeOk=' + probeOk + ' sum=' + probeSum);
+    if (!probeOk) {
+      this.releaseRecordMirror(mirror);
+      wx.showModal({
+        title: '提示',
+        content: '当前环境无法读取录制画布，暂不能保存视频，请更新微信后重试',
+        showCancel: false
+      });
+      this._recordStarting = false;
+      return;
+    }
+
+    // 暂停可见播放：它的定时器也在往 outlineCanvas 上画，录制期间先停掉（共用一套速度逻辑，
+    // 但录制走独立的 _rec 模拟状态），录完 _restoreVisiblePlay 恢复（从当前进度续播）。
     if (this.data.playing) {
       this._pausedForRecord = true;
       if (this.playTimer) { clearInterval(this.playTimer); this.playTimer = null; }
@@ -1482,12 +1435,12 @@ Page({
       this._pausedForRecord = false;
     }
 
-    // 创建录制器并启动（recorder 对着 WebGL 录制画布；2D 画布常驻可见，无需切换显隐）
+    // 创建录制器并启动（recorder 对着【正方形离屏 2D 画布】）。
     let recorder = null;
     try {
       // fps: 0 = 手动录制模式：start 后需主动 requestFrame 才录一帧（同步方法）。
-      // 自动模式（fps>0）下该设备 requestFrame 报 "is not a function"（实机日志 APIScopeError），
-      // 手动模式是唯一可用的录制路径。帧率由渲染循环的帧间隔控制（20fps）。
+      // 这是微信端验证过的可用时钟（抖音端因 requestFrame 缺失改用自动模式，见 douyin 版注释）；
+      // 帧率由渲染循环的帧间隔控制（20fps）。
       recorder = wx.createMediaRecorder(mirror.canvas, {
         width: mirror.width,
         height: mirror.height,
@@ -1612,7 +1565,7 @@ Page({
     if (this._tapTimer) {
       clearTimeout(this._tapTimer);
     }
-    // 录制中退出页面：丢弃（不存相册），释放 WebGL 资源
+    // 录制中退出页面：丢弃（不存相册），释放离屏录制画布
     if (this._recording || this._recorder) {
       this._stopRecording(true);
     } else {
@@ -1623,7 +1576,7 @@ Page({
 
   // 画布点击：单击 停止/启动播放，双击 显示/隐藏轮廓
   onCanvasTap() {
-    // 录制中点画布：不响应（播放与录制共用一张场景画布，避免互踩）；取消走右下角按钮
+    // 录制中点画布：不响应（录制期间可见播放已暂停，避免与录制节奏冲突）；取消走右下角按钮
     if (this._recording || this._recordStarting) return;
     if (this._tapTimer) {
       // 双击：取消单击逻辑，切换轮廓显隐

@@ -73,6 +73,8 @@ export function CategoryList() {
   };
 
   const handleDrawingClick = async (item: DrawingItem) => {
+    // 长按刚触发跳转：屏蔽紧随其后的 click，避免长按后又点开详情页
+    if (suppressClickRef.current) { suppressClickRef.current = false; return; }
     if (loadingId) return;
 
     setLoadingId(item.id);
@@ -93,6 +95,45 @@ export function CategoryList() {
       setLoadingId(null);
     }
   };
+
+  const [pressedId, setPressedId] = useState<string | null>(null);
+
+  // 长按（500ms）进入步骤排序页：鼠标（mousedown）与触摸（touchstart）都支持。
+  // 移动 >12px 取消（滚动/拖拽手势不误触发）；触发长按后屏蔽随后的 click（不开详情）。
+  const LONG_PRESS_MS = 500;
+  const LONG_PRESS_MOVE_TOL = 12;
+  const pressRef = useRef<{ timer: number | null; startX: number; startY: number; id: string; triggered: boolean }>({
+    timer: null, startX: 0, startY: 0, id: '', triggered: false
+  });
+  const suppressClickRef = useRef(false);
+  const cancelPress = (clearState = true) => {
+    if (pressRef.current.timer) { window.clearTimeout(pressRef.current.timer); pressRef.current.timer = null; }
+    if (clearState && pressRef.current.id) { setPressedId(p => (p === pressRef.current.id ? null : p)); }
+    pressRef.current.id = '';
+  };
+  const beginLongPress = (e: { clientX: number; clientY: number }, item: DrawingItem) => {
+    cancelPress();
+    pressRef.current = { timer: null, startX: e.clientX, startY: e.clientY, id: item.id, triggered: false };
+    setPressedId(item.id);
+    pressRef.current.timer = window.setTimeout(() => {
+      pressRef.current.triggered = true;
+      suppressClickRef.current = true; // 长按后屏蔽紧随的 click，避免又开详情页
+      // 保险：万一 click 没派发（如长按中途松手），600ms 后自动复位，不吞下一次正常点击
+      window.setTimeout(() => { suppressClickRef.current = false; }, 600);
+      pressRef.current.timer = null;
+      setPressedId(null);
+      pressRef.current.id = '';
+      navigate(`/arrange/${categoryId}/${item.id}`);
+    }, LONG_PRESS_MS);
+  };
+  const onCardPointerMove = (e: React.PointerEvent) => {
+    const p = pressRef.current;
+    if (!p.id || p.triggered || !p.timer) return;
+    if (Math.hypot(e.clientX - p.startX, e.clientY - p.startY) > LONG_PRESS_MOVE_TOL) cancelPress();
+  };
+  useEffect(() => () => {
+    if (pressRef.current.timer) window.clearTimeout(pressRef.current.timer);
+  }, []);
 
   const getDifficultyLabel = (diff: number): string => {
     return diff === 1 ? '入门' : diff === 2 ? '简单' : '进阶';
@@ -172,8 +213,15 @@ export function CategoryList() {
               {displayedDrawings.map(drawing => (
                 <div
                   key={drawing.id}
-                  className="drawing-card"
+                  className={`drawing-card ${pressedId === drawing.id ? 'pressed' : ''}`}
                   onClick={() => handleDrawingClick(drawing)}
+                  onPointerDown={(e) => { if (e.pointerType !== 'mouse' || e.button === 0) beginLongPress(e, drawing); }}
+                  onPointerMove={onCardPointerMove}
+                  onPointerUp={() => cancelPress()}
+                  onPointerCancel={() => cancelPress()}
+                  onPointerLeave={() => cancelPress()}
+                  onContextMenu={(e) => { e.preventDefault(); cancelPress(); }}
+                  title="点击打开 / 长按进入步骤排序"
                 >
                   <div className="drawing-thumbnail">
                     <span className="difficulty-tag">{getDifficultyLabel(drawing.difficulty)}</span>

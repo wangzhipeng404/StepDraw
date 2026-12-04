@@ -35,14 +35,19 @@
       "id": "coloring",
       "name": "涂色本",
       "emoji": "🎨"
+    },
+    {
+      "id": "landspace",
+      "name": "landspace",
+      "emoji": "📁"
     }
   ],
   "categories": [
     {
       "id": "animals",
       "name": "动物",
-      "emoji": "🦁",
-      "count": 241,
+      "emoji": "",
+      "count": 89,
       "dir": "animals"
     },
     {
@@ -375,6 +380,13 @@
       "dir": "featured"
     },
     {
+      "id": "landspace",
+      "name": "landspace",
+      "emoji": "",
+      "count": 15,
+      "dir": "landspace"
+    },
+    {
       "id": "linedrawer",
       "name": "漫画",
       "emoji": "🎭",
@@ -384,8 +396,8 @@
     {
       "id": "plants",
       "name": "植物",
-      "emoji": "🌿",
-      "count": 94,
+      "emoji": "",
+      "count": 45,
       "dir": "plants"
     },
     {
