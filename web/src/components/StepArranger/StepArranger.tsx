@@ -263,6 +263,20 @@ export function StepArranger() {
   const dirtyRef = useRef(true);
   const markDirty = () => { dirtyRef.current = true; };
 
+  // 隐藏步骤（原下标集合）：播放时过滤掉不绘制、导出时不带；列表里保留（半透明显示），可随时取消隐藏。
+  // 用 ref 供画布循环读（不把 hidden 加进画布 effect 依赖之外的地方，画布依赖里加 hidden 只为 playOrder 闭包刷新）
+  const [hidden, setHidden] = useState<Set<number>>(new Set());
+  const hiddenRef = useRef<Set<number>>(new Set());
+  useEffect(() => { hiddenRef.current = hidden; }, [hidden]);
+  const toggleHidden = (idx: number) => {
+    setHidden(prev => {
+      const next = new Set(prev);
+      if (next.has(idx)) next.delete(idx); else next.add(idx);
+      return next;
+    });
+    markDirty();
+  };
+
   // ---- 播放（工具栏移植自 DrawingStudio：轮廓/填色/上一步/播放/下一步/重播/倍速/单步循环/进度条） ----
   // 播放顺序 = 导出顺序：已排序在前，未排序按原顺序追加在后（playOrder）。
   // 与详情页同速（BASE_PLAY_PIXELS_PER_SECOND × 倍速 单位/秒，30Hz 限帧、真实 deltaTime 折算）。
@@ -288,14 +302,14 @@ export function StepArranger() {
   const playFillsRef = useRef(true);
   useEffect(() => { playFillsRef.current = playFills; }, [playFills]);
 
-  // 播放顺序 = 导出顺序：已排序在前，未排序按原顺序追加在后（与 exportJson 一致）
+  // 播放顺序 = 导出顺序：已排序在前，未排序按原顺序追加在后（与 exportJson 一致）；隐藏步骤被过滤
   const playOrder = useMemo(() => {
     if (!drawing) return [];
     const inSorted = new Set(sorted);
     const out = [...sorted];
     for (let i = 0; i < drawing.steps.length; i++) if (!inSorted.has(i)) out.push(i);
-    return out;
-  }, [sorted, drawing]);
+    return out.filter(i => !hidden.has(i));
+  }, [sorted, drawing, hidden]);
 
   // 播放序列各步的播放长度（笔画弧长之和，填色记 0）
   const playOrderLens = useMemo(
@@ -312,11 +326,11 @@ export function StepArranger() {
     return arr;
   }, [playOrderLens]);
 
-  // 重排/移入/移除会改变播放序列 -> 播放进度作废（重置，避免越界）
+  // 重排/移入/移除/隐藏会改变播放序列 -> 播放进度作废（重置，避免越界）
   useEffect(() => {
     setPlaying(false);
     syncPlay({ step: -1, progress: 0 });
-  }, [sorted]);
+  }, [sorted, hidden]);
 
   const playDone = playOrder.length > 0 && play.step === playOrder.length - 1 && play.progress >= 1;
 
@@ -376,6 +390,9 @@ export function StepArranger() {
 
   // 播放循环（rAF，30Hz 限帧；进度按真实 deltaTime × 倍速推进）。
   // 每帧：读 ref -> 推进 -> 写 ref+state；最后一步完成则停循环（单步循环时原地重来）。
+  // ⚠️ 时钟只在"实际推进"时重置（时间累积）——每帧都重置的话 deltaTime 永远只有一帧
+  // 时长（60Hz≈16.7ms），永远达不到 33ms 阈值，播放只在掉帧时才跳一下
+  // （与 useDrawingPlayer 同款问题：之前"一笔之后很久才下一笔"的根因）。
   useEffect(() => {
     if (!playing) return;
     let raf = 0;
@@ -383,8 +400,8 @@ export function StepArranger() {
     const n = playOrder.length;
     const tick = (now: number) => {
       const dt = now - last;
-      last = now;
       if (dt >= 1000 / 30) {
+        last = now;
         const p = playPosRef.current;
         if (p.step < 0 || p.step >= n) { setPlaying(false); return; }
         const len = playOrderLens[p.step] || 1;
@@ -461,10 +478,13 @@ export function StepArranger() {
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
 
-      // 1) 轮廓底图：全部步骤 15% 淡色（可关：showOutline；填色块按 playFills 显示）
+      // 1) 轮廓底图：全部步骤 15% 淡色（可关：showOutline；填色块按 playFills 显示；隐藏步骤不画）
       if (showOutlineRef.current) {
         ctx.globalAlpha = 0.15;
-        for (const step of d.steps) {
+        const hid = hiddenRef.current;
+        for (let i = 0; i < d.steps.length; i++) {
+          if (hid.has(i)) continue;
+          const step = d.steps[i];
           for (const st of step.strokes) {
             if (isPatternFillStroke(st)) { if (playFillsRef.current) renderPatternFillStroke(ctx, st); }
             else renderStroke(ctx, st, 1, '#333', false);
@@ -475,10 +495,12 @@ export function StepArranger() {
 
       // 2) 已排序步骤：画实（线条黑色、填色步骤保留填充色）——一眼看出"先画哪些"。
       //    播放模式下跳过：播放 = 从干净的轮廓底图开始，按新顺序重新"生长"，
-      //    否则底下的实线会盖住生长动画（播放帧 2.5 会重画已播部分）。
+      //    否则底下的实线会盖住生长动画（播放帧 2.5 会重画已播部分）。隐藏步骤不画。
       const p0 = playPosRef.current;
       if (p0.step < 0) {
+        const hid = hiddenRef.current;
         for (const idx of sorted) {
+          if (hid.has(idx)) continue;
           const step = d.steps[idx];
           if (!step) continue;
           for (const st of step.strokes) {
@@ -554,7 +576,7 @@ export function StepArranger() {
     };
     animationId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(animationId);
-  }, [drawing, sorted, selected, hovered]);
+  }, [drawing, sorted, selected, hovered, hidden]);
 
   // 实时画布尺寸：直接读 DOM（窗口/布局变化时 clientWidth/Height 实时变，
   // 不用缓存；坐标换算走 getBoundingClientRect + clientWidth/Height，与绘制端同口径）
@@ -815,11 +837,11 @@ export function StepArranger() {
     resetDrag();
   };
 
-  // ---- 导出完整图案 JSON（steps 重排 + id 重新编号） ----
+  // ---- 导出完整图案 JSON（steps 重排 + id 重新编号；隐藏步骤不导出） ----
   const exportJson = () => {
     if (!drawing) return;
     try {
-      const order = [...sorted, ...unsorted];
+      const order = [...sorted, ...unsorted].filter(idx => !hiddenRef.current.has(idx));
       const steps = order.map((idx, i) => ({ ...drawing.steps[idx], id: i + 1 }));
       const payload: Drawing = {
         id: drawing.id,
@@ -859,8 +881,9 @@ export function StepArranger() {
 
   return (
     <div className="arrange-page">
-      {/* 左：画布（单层 canvas） */}
-      <div className="arrange-canvas-wrap">
+      <div className="arrange-left">
+        {/* 画布（单层 canvas） */}
+        <div className="arrange-canvas-wrap">
         <canvas
           ref={canvasRef}
           className="arrange-canvas"
@@ -877,6 +900,44 @@ export function StepArranger() {
         {hint && (
           <div className="arrange-hint">
             <span>{hint}</span>
+          </div>
+        )}
+        </div>
+
+        {/* 播放工具栏（画布下方，移植自 DrawingStudio：轮廓/填色/上一步/播放/下一步/重播/倍速/单步循环/进度条） */}
+        {drawing && (
+          <div className="arrange-controls">
+            <button className={`arrange-ctrl-btn outline-btn ${showOutline ? 'active' : ''}`} onClick={toggleOutline} title="轮廓底图">
+              <img className="arrange-ctrl-icon" src={showOutline ? outlineIconActive : outlineIcon} alt="轮廓" />
+            </button>
+            <button className={`arrange-ctrl-btn outline-btn ${playFills ? 'active' : ''}`} onClick={togglePlayFills} title={playFills ? '填色步骤（开）' : '填色步骤（关）'}>
+              <img className="arrange-ctrl-icon" src={playFills ? fillIconActive : fillIcon} alt="填色" />
+            </button>
+            <button className="arrange-ctrl-btn" onClick={prevStep} title="上一步">
+              <img className="arrange-ctrl-icon" src={preIcon} alt="上一步" />
+            </button>
+            <button className={`arrange-ctrl-btn play-btn ${playing ? 'playing' : ''}`} onClick={togglePlay} title={playing ? '暂停' : (playDone ? '重播' : '播放')}>
+              <img className="arrange-ctrl-icon" src={playing ? stopIcon : playIcon} alt={playing ? '暂停' : '播放'} />
+            </button>
+            <button className="arrange-ctrl-btn" onClick={nextStep} title="下一步">
+              <img className="arrange-ctrl-icon" src={nextIcon} alt="下一步" />
+            </button>
+            <button className="arrange-ctrl-btn" onClick={resetPlay} title="重播（回到开头）">
+              <img className="arrange-ctrl-icon" src={refreshIcon} alt="重播" />
+            </button>
+            <button className="arrange-ctrl-btn speed-btn" onClick={toggleSpeed} title="切换倍速">
+              <span className="speed-text">{playSpeed}x</span>
+            </button>
+            <button className={`arrange-ctrl-btn loop-btn ${loopCurrentStep ? 'active' : ''}`} onClick={toggleLoop} title={loopCurrentStep ? '单步循环（开）' : '单步循环（关）'}>
+              <img className="arrange-ctrl-icon" src={loopCurrentStep ? stepLoopIconActive : stepLoopIcon} alt="单步循环" />
+            </button>
+            <input
+              type="range" min="0" max="1" step="0.001"
+              value={globalProgress}
+              onChange={(e) => setGlobalProgress(parseFloat(e.target.value))}
+              className="arrange-progress-bar"
+              title="进度"
+            />
           </div>
         )}
       </div>
@@ -916,7 +977,7 @@ export function StepArranger() {
                     return (
                       <div
                         key={`s-${idx}`}
-                        className={`step-item ${selected === idx ? 'sel' : ''} ${hovered === idx ? 'hover' : ''} ${isDropBefore ? 'drop-before' : ''} ${isPlaying ? 'playing' : ''}`}
+                        className={`step-item ${selected === idx ? 'sel' : ''} ${hovered === idx ? 'hover' : ''} ${isDropBefore ? 'drop-before' : ''} ${isPlaying ? 'playing' : ''} ${hidden.has(idx) ? 'hidden-step' : ''}`}
                         draggable
                         onDragStart={(e) => onDragStart(e, idx, 'sorted')}
                         onDragEnd={resetDrag}
@@ -932,6 +993,7 @@ export function StepArranger() {
                           原{idx + 1}步{step.tip ? ` · ${step.tip}` : ''}
                         </span>
                         <span className="step-ops" onPointerEnter={(e) => e.stopPropagation()}>
+                          <button className={`step-op-btn hide ${hidden.has(idx) ? 'on' : ''}`} title={hidden.has(idx) ? '已隐藏（播放不播/导出不含，点此恢复）' : '隐藏（播放不播、导出不含）'} onClick={(e) => { e.stopPropagation(); toggleHidden(idx); }}>隐</button>
                           <button className="step-op-btn" title="上移" onClick={(e) => { e.stopPropagation(); moveStep(idx, -1); }}>↑</button>
                           <button className="step-op-btn" title="下移" onClick={(e) => { e.stopPropagation(); moveStep(idx, 1); }}>↓</button>
                           <button className="step-op-btn remove" title="移除（回到未排序）" onClick={(e) => { e.stopPropagation(); removeStep(idx); }}>×</button>
@@ -966,7 +1028,7 @@ export function StepArranger() {
                     return (
                       <div
                         key={`u-${idx}`}
-                        className={`step-item unsorted-item ${selected === idx ? 'sel' : ''} ${hovered === idx ? 'hover' : ''} ${isPlaying ? 'playing' : ''}`}
+                        className={`step-item unsorted-item ${selected === idx ? 'sel' : ''} ${hovered === idx ? 'hover' : ''} ${isPlaying ? 'playing' : ''} ${hidden.has(idx) ? 'hidden-step' : ''}`}
                         draggable
                         onDragStart={(e) => onDragStart(e, idx, 'unsorted')}
                         onDragEnd={resetDrag}
@@ -980,7 +1042,10 @@ export function StepArranger() {
                         <span className="step-label" title={step.tip || `原第 ${idx + 1} 步`}>
                           原{idx + 1}步{step.tip ? ` · ${step.tip}` : ''}
                         </span>
-                        <button className="step-op-btn add" title="移入已排序" onClick={(e) => { e.stopPropagation(); addStep(idx); }}>＋</button>
+                        <span className="step-ops" onPointerEnter={(e) => e.stopPropagation()}>
+                          <button className={`step-op-btn hide ${hidden.has(idx) ? 'on' : ''}`} title={hidden.has(idx) ? '已隐藏（播放不播/导出不含，点此恢复）' : '隐藏（播放不播、导出不含）'} onClick={(e) => { e.stopPropagation(); toggleHidden(idx); }}>隐</button>
+                          <button className="step-op-btn add" title="移入已排序" onClick={(e) => { e.stopPropagation(); addStep(idx); }}>＋</button>
+                        </span>
                       </div>
                     );
                   })}
@@ -990,40 +1055,6 @@ export function StepArranger() {
             </div>
 
             <div className="arrange-foot">
-              {/* 播放工具栏（移植自 DrawingStudio：轮廓/填色/上一步/播放/下一步/重播/倍速/单步循环/进度条） */}
-              <div className="arrange-controls">
-                <button className={`arrange-ctrl-btn outline-btn ${showOutline ? 'active' : ''}`} onClick={toggleOutline} title="轮廓底图">
-                  <img className="arrange-ctrl-icon" src={showOutline ? outlineIconActive : outlineIcon} alt="轮廓" />
-                </button>
-                <button className={`arrange-ctrl-btn outline-btn ${playFills ? 'active' : ''}`} onClick={togglePlayFills} title={playFills ? '填色步骤（开）' : '填色步骤（关）'}>
-                  <img className="arrange-ctrl-icon" src={playFills ? fillIconActive : fillIcon} alt="填色" />
-                </button>
-                <button className="arrange-ctrl-btn" onClick={prevStep} title="上一步">
-                  <img className="arrange-ctrl-icon" src={preIcon} alt="上一步" />
-                </button>
-                <button className={`arrange-ctrl-btn play-btn ${playing ? 'playing' : ''}`} onClick={togglePlay} title={playing ? '暂停' : (playDone ? '重播' : '播放')}>
-                  <img className="arrange-ctrl-icon" src={playing ? stopIcon : playIcon} alt={playing ? '暂停' : '播放'} />
-                </button>
-                <button className="arrange-ctrl-btn" onClick={nextStep} title="下一步">
-                  <img className="arrange-ctrl-icon" src={nextIcon} alt="下一步" />
-                </button>
-                <button className="arrange-ctrl-btn" onClick={resetPlay} title="重播（回到开头）">
-                  <img className="arrange-ctrl-icon" src={refreshIcon} alt="重播" />
-                </button>
-                <button className="arrange-ctrl-btn speed-btn" onClick={toggleSpeed} title="切换倍速">
-                  <span className="speed-text">{playSpeed}x</span>
-                </button>
-                <button className={`arrange-ctrl-btn loop-btn ${loopCurrentStep ? 'active' : ''}`} onClick={toggleLoop} title={loopCurrentStep ? '单步循环（开）' : '单步循环（关）'}>
-                  <img className="arrange-ctrl-icon" src={loopCurrentStep ? stepLoopIconActive : stepLoopIcon} alt="单步循环" />
-                </button>
-                <input
-                  type="range" min="0" max="1" step="0.001"
-                  value={globalProgress}
-                  onChange={(e) => setGlobalProgress(parseFloat(e.target.value))}
-                  className="arrange-progress-bar"
-                  title="进度"
-                />
-              </div>
               <button className="arrange-export-btn" onClick={exportJson}>导出排序 JSON</button>
             </div>
           </>
