@@ -211,14 +211,28 @@ export function isPatternFillStroke(stroke: Stroke | undefined): boolean {
     && stroke.fill !== 'none';
 }
 
-// 播放基础速度：每秒绘制的 viewBox 单位数（1x 档）。各播放循环（useDrawingPlayer /
-// 详情页 / 工作台 / 排序页）统一用此常量，避免多处硬编码漂移。
-// 300 = 原 100 的 3 倍：普通素材（featured 约 16×对角线）1x 约 2~4s/屏，手感不变；
-// landspace 类极密排线素材（约 1000×对角线）5x 从 12 分钟降到约 2 分钟。
-export const BASE_PLAY_PIXELS_PER_SECOND = 300;
+// ---- 播放基础速度：按素材总弧长自适应（1x 档）----
+// 固定速度对不同素材不公平：总弧长从 16×对角线（简笔画）到 1000×对角线
+//（landspace 密排线）跨 60 多倍。固定 300u/s 时密排线刚好、简笔画就太快。
+// 故基础速度随总弧长 totalLen 线性增长，再夹到 [MIN, MAX]：
+//   · totalLen 小（简笔画）→ 落到下限 MIN（=原 100u/s 手感，慢下来）
+//   · totalLen 大（landspace 等）→ 到顶 MAX（=已调校的 300u/s，保持不变）
+//   · 中间素材平滑过渡
+// 倍速 0.5×~20× 仍在此基础速度上相乘（1×=基础速度，2×=2 倍，20×=20 倍）。
+// ADAPTIVE_PLAY_SECONDS 的含义：未触限幅时，整幅画在 1× 下画完所用的秒数。
+export const ADAPTIVE_PLAY_SECONDS = 60;
+export const MIN_BASE_PLAY_SPEED = 100; // 下限：简笔画手感（原基础速度）
+export const MAX_BASE_PLAY_SPEED = 300; // 上限：保留 landspace 等密排线素材的调校
+// totalLen<=0（纯填色/空图案）退回下限。
+export function adaptiveBaseSpeed(totalLen: number): number {
+  if (!totalLen || totalLen <= 0) return MIN_BASE_PLAY_SPEED;
+  const v = totalLen / ADAPTIVE_PLAY_SECONDS;
+  if (v < MIN_BASE_PLAY_SPEED) return MIN_BASE_PLAY_SPEED;
+  if (v > MAX_BASE_PLAY_SPEED) return MAX_BASE_PLAY_SPEED;
+  return v;
+}
 
-// 播放倍速循环档位：高速档给极密线条素材（如 landspace）兜底，
-// 10x 下 landspace 最重一幅约 2 分钟画完。
+// 播放倍速循环档位：高速档给极密线条素材（如 landspace）兜底。
 export const PLAY_SPEED_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 10, 20];
 
 // 笔画的播放时长长度：填色笔画记 0（到达即整块出现，不占时长、多边形周长

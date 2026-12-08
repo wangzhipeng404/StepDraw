@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import type { Drawing, PlayState, DemoMode, Stroke } from '../types';
-import { getStrokePlayLength, BASE_PLAY_PIXELS_PER_SECOND, PLAY_SPEED_STEPS } from '../utils/canvas';
+import { getStrokePlayLength, adaptiveBaseSpeed, PLAY_SPEED_STEPS } from '../utils/canvas';
 
 interface UseDrawingPlayerProps {
   drawing: Drawing;
@@ -26,9 +26,10 @@ export function useDrawingPlayer({ drawing, initialState }: UseDrawingPlayerProp
     return drawing.steps.map(step => getStepLength(step));
   }, [drawing.steps]);
 
-  // const totalLength = useMemo(() => {
-  //   return stepLengths.reduce((sum, len) => sum + len, 0);
-  // }, [stepLengths]);
+  // 基础速度按整幅素材总弧长自适应（简笔画→下限100，密排线→上限300），
+  // 整幅只算一次；倍速在其上相乘。
+  const totalLen = useMemo(() => stepLengths.reduce((a, b) => a + b, 0), [stepLengths]);
+  const baseSpeed = useMemo(() => adaptiveBaseSpeed(totalLen), [totalLen]);
 
   const [state, setState] = useState<PlayState>({
     currentStep: 0,
@@ -164,10 +165,9 @@ export function useDrawingPlayer({ drawing, initialState }: UseDrawingPlayerProp
       // 永远达不到 33ms 阈值，播放只在掉帧时才跳一下（之前"一笔之后很久才下一笔"的根因）。
       if (deltaTime >= PLAY_MIN_INTERVAL) {
         lastTimeRef.current = currentTime;
-        // 基础速度：每秒绘制 BASE_PLAY_PIXELS_PER_SECOND 单位（按真实 deltaTime
+        // 基础速度：按素材总弧长自适应（baseSpeed 单位/秒；按真实 deltaTime
         // 折算，限帧不降总速；掉帧时 deltaTime 变大，补上丢失的时间，总时长不变）
-        const pixelsPerMs = BASE_PLAY_PIXELS_PER_SECOND / 1000;
-        const pixelsPerFrame = pixelsPerMs * deltaTime * state.speed;
+        const pixelsPerFrame = (baseSpeed / 1000) * deltaTime * state.speed;
 
         setState(prev => {
           // 获取当前步骤的总长度
@@ -210,7 +210,7 @@ export function useDrawingPlayer({ drawing, initialState }: UseDrawingPlayerProp
         cancelAnimationFrame(animationRef.current);
       }
     };
-  }, [state.playing, state.speed, totalSteps, state.loopCurrentStep, stepLengths]);
+  }, [state.playing, state.speed, totalSteps, state.loopCurrentStep, stepLengths, baseSpeed]);
 
   // 计算全局进度（空图案 totalSteps=0 时分母取 1，避免 NaN）
   const getGlobalProgress = useCallback((): number => {

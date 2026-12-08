@@ -164,6 +164,7 @@
   cursor: pointer;
 }
 .arrange-link-btn:hover { background: #eaf2fb; }
+.arrange-link-btn:disabled { color: #bbb; cursor: not-allowed; background: none; }
 
 .arrange-items {
   flex: 1;
@@ -270,6 +271,8 @@
 .step-op-btn.hide:hover { background: #eee; color: #333; }
 /* 已隐藏：按钮高亮提示"当前是隐藏态" */
 .step-op-btn.hide.on { color: #1976d2; background: #fff; box-shadow: 0 0 0 1px #1976d2 inset; }
+/* 笔画顺序开关 */
+.step-op-btn.stroke-toggle.on { color: #aa3bff; background: #f5f0ff; box-shadow: 0 0 0 1px #aa3bff inset; }
 
 /* 已隐藏的步骤项：蓝色高亮（比半透明更醒目）+ 操作常显（方便直接点"隐"恢复） */
 .step-item.hidden-step {
@@ -278,6 +281,118 @@
   box-shadow: 0 0 0 1px #1976d2 inset;
 }
 .step-item.hidden-step .step-ops { opacity: 1; }
+
+/* ---- 步骤内笔画顺序（展开的子列表） ---- */
+.stroke-order-sub {
+  margin: 2px 8px 6px;
+  padding: 4px 6px 6px;
+  background: #f6f8fc;
+  border: 1px solid #d8e2f0;
+  border-left: 3px solid #1976d2;
+  border-radius: 6px;
+}
+.stroke-sub-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 2px 5px;
+  font-size: 11px;
+  color: #666;
+  border-bottom: 1px solid #e4ebf5;
+  margin-bottom: 2px;
+}
+.stroke-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 2px;
+  border-radius: 5px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 12px;
+}
+.stroke-row:hover { background: #eceffa; }
+.stroke-row.sel { background: #e8f0fe; box-shadow: 0 0 0 1px #1976d2 inset; }
+.stroke-row.moved .stroke-tag { color: #aa3bff; font-weight: 600; }
+/* 拖拽排序：拖动中半透明 + 插入线指示 */
+.stroke-row { cursor: grab; }
+.stroke-row.dragging { opacity: 0.4; }
+.stroke-row.dragging:active { cursor: grabbing; }
+.stroke-drop-line {
+  height: 0;
+  border-top: 2px solid #1976d2;
+  margin: 1px 4px;
+}
+/* 合并勾选框（行首；填色块禁用） */
+.stroke-merge-check {
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  cursor: pointer;
+  accent-color: #aa3bff;
+}
+.stroke-merge-check:disabled { cursor: not-allowed; opacity: 0.4; }
+/* 已隐藏的笔画：蓝色高亮（同步骤隐藏口径），操作常显方便恢复 */
+.stroke-row.hid {
+  background: #e8f0fe;
+  border-radius: 5px;
+  box-shadow: 0 0 0 1px #1976d2 inset;
+}
+.stroke-row.hid .stroke-tag { color: #1976d2; text-decoration: line-through; }
+.stroke-sub-head-btns { display: flex; gap: 8px; }
+.stroke-pos {
+  flex: 0 0 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  color: #1976d2;
+  background: #e8f0fe;
+  border-radius: 50%;
+}
+.stroke-tag { flex: 1; color: #444; }
+.stroke-tag.fill { color: #2e7d32; }
+.stroke-ops { display: flex; gap: 2px; }
+.stroke-op {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 4px;
+  font-size: 11px;
+  line-height: 1;
+  color: #555;
+  background: #fff;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.stroke-op:hover:not(:disabled) { background: #f0f0f0; color: #111; }
+.stroke-op:disabled { opacity: 0.35; cursor: default; }
+/* 拆段按钮激活态（面板已展开） */
+.stroke-op.on { color: #aa3bff; border-color: #aa3bff; background: #f5f0ff; }
+.stroke-op.cancel { color: #555; }
+.stroke-op.confirm { color: #fff; background: #aa3bff; border-color: #aa3bff; }
+.stroke-op.confirm:hover { background: #9327e8; }
+/* 拆段面板：滑块选拆分位置（默认最大转折处） */
+.split-panel {
+  margin: 2px 8px 6px 28px;
+  padding: 6px 8px;
+  background: #f5f0ff;
+  border: 1px solid #d9c2f5;
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.split-panel-row { display: flex; align-items: center; gap: 8px; }
+.split-label { font-size: 11px; color: #6a3ba5; flex: 0 0 auto; }
+.split-slider { flex: 1; accent-color: #aa3bff; cursor: pointer; min-width: 0; }
+.split-pct { flex: 0 0 34px; font-size: 11px; font-weight: 700; color: #6a3ba5; text-align: right; }
+.split-actions { border-top: 1px solid #e5d5f7; padding-top: 5px; }
+.split-spacer { flex: 1; }
 
 /* 拖拽目标态 */
 .arrange-box.sortable { border-color: #90caf9; }

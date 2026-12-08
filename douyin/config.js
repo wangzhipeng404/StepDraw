@@ -8,9 +8,23 @@ const BASE_URL = 'https://wangzhipeng404.github.io/StepDraw/data';
 // 播放时"正在绘制"笔画的颜色
 const PLAY_STROKE_COLOR = '#ff7875';
 
-// 播放基础速度：每秒绘制的 viewBox 单位数（1x 档）。与 web 端 BASE_PLAY_PIXELS_PER_SECOND
-// 保持同值（300，原 100 的 3 倍），三端节奏一致；极密线条素材（如 landspace）配高速档。
-const BASE_PLAY_PIXELS_PER_SECOND = 300;
+// 播放基础速度：按素材总弧长自适应（1x 档），口径同 web 端 utils/canvas.ts 的
+// adaptiveBaseSpeed。固定速度对不同素材不公平（总弧长跨 60 多倍：简笔画 16×对角线
+// ~ landspace 密排线 1000×对角线）：
+//   · 总弧长短（简笔画）→ 落到下限 MIN（=原 100 单位/s 手感，慢下来）
+//   · 总弧长长（landspace 等）→ 到顶 MAX（=已调校的 300 单位/s，保持不变）
+//   · 中间平滑过渡；倍速 0.5×~20× 在此基础速度上相乘。
+// ADAPTIVE_PLAY_SECONDS 含义：未触限幅时整幅画在 1× 下画完所用的秒数。
+const ADAPTIVE_PLAY_SECONDS = 60;
+const MIN_BASE_PLAY_SPEED = 100;
+const MAX_BASE_PLAY_SPEED = 300;
+function adaptiveBaseSpeed(totalLen) {
+  if (!totalLen || totalLen <= 0) return MIN_BASE_PLAY_SPEED;
+  const v = totalLen / ADAPTIVE_PLAY_SECONDS;
+  if (v < MIN_BASE_PLAY_SPEED) return MIN_BASE_PLAY_SPEED;
+  if (v > MAX_BASE_PLAY_SPEED) return MAX_BASE_PLAY_SPEED;
+  return v;
+}
 // 播放倍速档位（循环切换），高速档给极密线条素材兜底。与 web 端 PLAY_SPEED_STEPS 同值。
 const PLAY_SPEED_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 10, 20];
 
@@ -60,7 +74,7 @@ function getAssetUrl(path) {
 module.exports = {
   BASE_URL,
   PLAY_STROKE_COLOR,
-  BASE_PLAY_PIXELS_PER_SECOND,
+  adaptiveBaseSpeed,
   PLAY_SPEED_STEPS,
   ICP_NUMBER,
   ICP_VERIFY_URL,

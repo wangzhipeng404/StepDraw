@@ -28,6 +28,7 @@ NAME_MAP = {
     "featured": "综合",
     "animals": "动物",
     "plants": "植物",
+    "landspace": "风景",
     # aiposegallery
     "aiposegallery/pose": "姿态",
     "aiposegallery/portrait": "肖像",
@@ -193,6 +194,7 @@ EMOJI_MAP = {
     "linedrawer": "🎭",
     "featured": "✨",
     "animals": "🦁", "plants": "🌿",
+    "landspace": "🏞️",
     "cocomaterial/Buildings": "🏛️", "cocomaterial/Read": "📚",
     "cocomaterial/family": "👨‍👩‍👧‍👦",
     "aiposegallery/pose": "🧘", "aiposegallery/portrait": "🧑", "aiposegallery/costume": "👕",
@@ -280,6 +282,15 @@ EMOJI_MAP = {
     "coloring/underwater": "🐠",
     "coloring/unicorn": "🦄",
     "coloring/zodiac": "♌",
+    # simple（简笔画）
+    "simple/动物": "🐰",
+    "simple/人物": "🧒",
+    "simple/植物": "🌱",
+    "simple/食物": "🍓",
+    "simple/交通工具": "🚂",
+    "simple/建筑": "🏫",
+    "simple/生活物品": "🧸",
+    "simple/风景": "🌄",
 }
 
 

@@ -536,8 +536,9 @@ Page({
       ? Math.min(this._patternEndStep, totalSteps - 1)
       : totalSteps - 1;
     const stepLengths = drawing.steps.map(getStepLength);
+    const totalLen = stepLengths.reduce((a, b) => a + b, 0);
     const interval = 50;
-    const base = (config.BASE_PLAY_PIXELS_PER_SECOND || 100) * speed * (interval / 1000);
+    const base = config.adaptiveBaseSpeed(totalLen) * speed * (interval / 1000);
 
     if (this.playTimer) clearInterval(this.playTimer);
     this.playTimer = setInterval(() => {
@@ -584,7 +585,7 @@ Page({
     const lens = actions.map(function (a) {
       return a.kind === 'stroke' ? getStrokeLength(a.stroke.points || []) : 0;
     });
-    const base = (config.BASE_PLAY_PIXELS_PER_SECOND || 100) * this.data.speed * (50 / 1000);
+    const base = config.adaptiveBaseSpeed(this.data.drawing.steps.reduce((a, s) => a + getStepLength(s), 0)) * this.data.speed * (50 / 1000);
 
     if (this.playTimer) clearInterval(this.playTimer);
     this.playTimer = setInterval(() => {
@@ -942,7 +943,7 @@ Page({
     const now = Date.now();
     const dt = Math.min((now - (this._recLastTick || now)) / 1000, 1);
     this._recLastTick = now;
-    const px = (config.BASE_PLAY_PIXELS_PER_SECOND || 100) * this._recSpeed * dt;
+    const px = this._recBase * this._recSpeed * dt;
 
     if (sim.phase === 'pattern') {
       sim.stepPx += px;
@@ -1101,7 +1102,7 @@ Page({
       const a = this.userActions[i];
       if (a.kind === 'stroke') px += this.getStrokeLength(a.stroke.points || []);
     }
-    const spd = (config.BASE_PLAY_PIXELS_PER_SECOND || 100) * this.data.speed;
+    const spd = config.adaptiveBaseSpeed(drawing.steps.reduce((a, s) => a + getStepLength(s), 0)) * this.data.speed;
     return Math.max(1, Math.round(px / spd));
   },
 
@@ -1183,6 +1184,8 @@ Page({
     };
 
     this._recSpeed = this.data.speed;
+    // 录制期间基础速度固定：按素材总弧长自适应，只算一次（_renderTick 每帧复用，避免每帧 reduce）
+    this._recBase = config.adaptiveBaseSpeed(stepLengths.reduce((a, b) => a + b, 0));
     this._recMaxDurSec = Math.max(60, Math.min(7200, Math.ceil(this.estimatePlaybackDuration() * 4) + 10));
     this._recDone = false;
     this._recErr = null;

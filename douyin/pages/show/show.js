@@ -718,7 +718,7 @@ Page({
     // 注意用页面方法 this.getStrokeLength(points)（参数是点列）；
     // 模块级 getStrokeLength(stroke) 参数是笔画对象，别混用。填充没有长度，记 0。
     const lens = actions.map(a => a.kind === 'stroke' ? this.getStrokeLength(a.stroke.points || []) : 0);
-    const pixelsPerInterval = (config.BASE_PLAY_PIXELS_PER_SECOND * speed) * (50 / 1000);
+    const pixelsPerInterval = (config.adaptiveBaseSpeed(this.data.drawing.steps.reduce((acc, s) => acc + getStepLength(s), 0)) * speed) * (50 / 1000);
 
     this.playTimer = setInterval(() => {
       // 连续多条填充在同一帧内直接出现（填充无动画，不占时长）
@@ -764,9 +764,10 @@ Page({
 
     // 计算所有步骤的总长度
     const stepLengths = drawing.steps.map(step => getStepLength(step));
+    const totalLen = stepLengths.reduce((a, b) => a + b, 0);
 
-    // 基础速度：与 web 端同值（1x = config.BASE_PLAY_PIXELS_PER_SECOND 单位/秒，原 100→300）
-    const basePixelsPerSecond = config.BASE_PLAY_PIXELS_PER_SECOND;
+    // 基础速度：按素材总弧长自适应（简笔画→下限100，密排线→上限300），口径同 web 端
+    const basePixelsPerSecond = config.adaptiveBaseSpeed(totalLen);
     const interval = 50; // 50ms 间隔
     const pixelsPerInterval = (basePixelsPerSecond * speed) * (interval / 1000);
 
@@ -1228,8 +1229,8 @@ Page({
     const now = Date.now();
     const dt = Math.min((now - this._recLastTick) / 1000, 1); // 夹一下，防切后台回来跳一大截
     this._recLastTick = now;
-    // 速度与可见播放同公式：BASE_PLAY_PIXELS_PER_SECOND*speed 单位/s，估算时长同口径
-    const px = (config.BASE_PLAY_PIXELS_PER_SECOND * this._recSpeed) * dt;
+    // 速度与可见播放同公式：自适应基础速度*speed 单位/s，估算时长同口径
+    const px = this._recBase * this._recSpeed * dt;
 
     if (sim.phase === 'pattern') {
       sim.stepPx += px;
@@ -1402,7 +1403,8 @@ Page({
     for (const a of this.userActions) {
       if (a.kind === 'stroke') px += this.getStrokeLength(a.stroke.points || []);
     }
-    return Math.max(1, Math.round(px / (config.BASE_PLAY_PIXELS_PER_SECOND * speed)));
+    const fullLen = drawing.steps.reduce((a, s) => a + getStepLength(s), 0);
+    return Math.max(1, Math.round(px / (config.adaptiveBaseSpeed(fullLen) * speed)));
   },
 
 
@@ -1421,7 +1423,7 @@ Page({
       return;
     }
 
-    // 构建渲染模拟状态：与可见播放同款速度（BASE_PLAY_PIXELS_PER_SECOND × speed），但独立推进。
+    // 构建渲染模拟状态：与可见播放同款速度（自适应基础速度 × speed），但独立推进。
     // 进度按"真实墙钟时间"推进（见 _renderTick），帧率掉下去也不会让视频变慢/变短。
     const { drawing, totalSteps } = this.data;
     const endStep = this._patternEndStep != null
@@ -1456,6 +1458,8 @@ Page({
     this._recDone = false;
     this._recErr = null;
     this._recSpeed = this.data.speed;   // 录制期间固定速度（录制中改倍速只影响可见播放，不影响正在录的视频）
+    // 录制期间基础速度固定：按素材总弧长自适应，只算一次（_renderTick 每帧复用，避免每帧 reduce）
+    this._recBase = config.adaptiveBaseSpeed(stepLengths.reduce((a, b) => a + b, 0));
     this._recLastTick = Date.now();     // 上次推进模拟的墙钟时间戳（按真实时间推进进度）
 
     // 场景绘制目标 = 【可见 2D 画布】（播放一直在用它、真机证明可靠）。2D 画布常驻可见、

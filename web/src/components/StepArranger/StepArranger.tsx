@@ -19,15 +19,15 @@
 // 视图操作与 DrawingStudio 同口径：单指=圈选，双指=捏合缩放，右键无（整页禁用右键菜单），
 // 滚轮缩放，"复位视图"按钮归位。坐标换算走 toImagePoint/applyViewTransform。
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import type { Drawing, Step } from '../../types';
+import type { Drawing, Step, Stroke } from '../../types';
 import { loadDrawing } from '../../data/drawings';
 import {
   applyViewTransform, toImagePoint, zoomAnchored, getTransform,
   isPatternFillStroke, renderPatternFillStroke, renderStroke,
-  getStrokePlayLength, downloadBlob, IDENTITY_VIEW, PLAY_STROKE_COLOR,
-  BASE_PLAY_PIXELS_PER_SECOND, PLAY_SPEED_STEPS
+  getStrokePlayLength, calculateStrokeLengths, downloadBlob, IDENTITY_VIEW, PLAY_STROKE_COLOR,
+  adaptiveBaseSpeed, PLAY_SPEED_STEPS
 } from '../../utils/canvas';
 import type { ViewTransform } from '../../utils/canvas';
 // 播放工具栏图标（与 DrawingStudio 同一套资源）
@@ -100,8 +100,59 @@ function polyPoints(ctx: CanvasRenderingContext2D, points: [number, number][]): 
   ctx.closePath();
 }
 
+// 折线的逐段累计弧长（lens[0]=0, lens[n]=总长）
+function polylineCumLens(pts: [number, number][]): number[] {
+  const lens: number[] = [0];
+  let acc = 0;
+  for (let i = 1; i < pts.length; i++) {
+    acc += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    lens.push(acc);
+  }
+  return lens;
+}
+
+// 弧长比例 t(0..1) 对应的"切点"：所在段下标 si、段内比例 f、切点坐标 cut。
+// 用于拆段滑块与最大转折定位（t 对应真实弧长位置）。
+function pointAtRatio(pts: [number, number][], t: number): { si: number; f: number; cut: [number, number] } {
+  const lens = polylineCumLens(pts);
+  const total = lens[lens.length - 1];
+  if (total <= 0 || pts.length < 2) return { si: 1, f: 0, cut: pts[1] ? pts[1] : pts[0] };
+  const target = Math.max(0, Math.min(1, t)) * total;
+  let si = 1;
+  for (let i = 1; i < pts.length; i++) { if (lens[i] >= target) { si = i; break; } }
+  const segLen = lens[si] - lens[si - 1];
+  const f = segLen > 0 ? (target - lens[si - 1]) / segLen : 0;
+  const a = pts[si - 1], b = pts[si];
+  const cut: [number, number] = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+  return { si, f, cut };
+}
+
+// 折线转折最大的内部顶点：相邻两段的转向角最大（0..180°，取偏转 180°-夹角）。
+// 返回 [顶点下标, 该顶点处的弧长比例]；无有效转折（直线/点太少）返回 null。
+function maxTurnPoint(pts: [number, number][]): { idx: number; ratio: number } | null {
+  if (pts.length < 3) return null;
+  const lens = polylineCumLens(pts);
+  const total = lens[lens.length - 1];
+  if (total <= 0) return null;
+  let bestIdx = -1;
+  let bestTurn = 0;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const ax = pts[i][0] - pts[i - 1][0], ay = pts[i][1] - pts[i - 1][1];
+    const bx = pts[i + 1][0] - pts[i][0], by = pts[i + 1][1] - pts[i][1];
+    const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
+    if (la <= 0 || lb <= 0) continue;
+    let cos = (ax * bx + ay * by) / (la * lb);
+    cos = Math.max(-1, Math.min(1, cos));
+    const turn = Math.acos(cos); // 0=顺直, π=掉头（最大转折）
+    if (turn > bestTurn) { bestTurn = turn; bestIdx = i; }
+  }
+  if (bestIdx < 0) return null;
+  return { idx: bestIdx, ratio: lens[bestIdx] / total };
+}
+
 // 按新顺序播放的某一帧（ctx 需已在 viewBox 坐标系下）。
 // order = 播放序列（导出顺序：已排序 + 未排序按原顺序）。
+// strokeIdxOf = 步骤内可见笔画的绘制顺序（隐藏笔画已剔除）。
 // 已播完的步画实（黑/填色），当前步按弧长进度生长（PLAY_STROKE_COLOR 深灰），
 // 未播到的步不画。playFills 控制填色步骤是否显示（默认开）。
 function renderPlayFrame(
@@ -109,14 +160,16 @@ function renderPlayFrame(
   drawing: Drawing,
   order: number[],
   play: { step: number; progress: number },
-  playFills: boolean
+  playFills: boolean,
+  strokeIdxOf: (stepIdx: number) => number[]
 ): void {
   if (play.step < 0) return;
   // 已播完的步
   for (let i = 0; i < play.step && i < order.length; i++) {
     const step = drawing.steps[order[i]];
     if (!step) continue;
-    for (const st of step.strokes) {
+    for (const si of strokeIdxOf(order[i])) {
+      const st = step.strokes[si];
       if (isPatternFillStroke(st)) { if (playFills) renderPatternFillStroke(ctx, st); continue; }
       renderStroke(ctx, st, 1, '#000', false);
     }
@@ -124,7 +177,7 @@ function renderPlayFrame(
   // 当前步：按进度生长
   const cur = drawing.steps[order[play.step]];
   if (!cur) return;
-  const strokes = cur.strokes;
+  const strokes = strokeIdxOf(order[play.step]).map(si => cur.strokes[si]);
   const lens = strokes.map(s => getStrokePlayLength(s));
   const total = lens.reduce((a, b) => a + b, 0);
   if (play.progress >= 1) {
@@ -172,8 +225,9 @@ function renderPlayFrame(
   }
 }
 
-// 步骤缩略图：把该步骤的笔画按自身包围盒适配进小画布（viewBox 坐标直接缩放绘制）
-function StepThumb({ step }: { step: Step }) {
+// 步骤缩略图：把该步骤的笔画按自身包围盒适配进小画布（viewBox 坐标直接缩放绘制）。
+// strokeOrder = 步骤内笔画绘制顺序（可选，未传按原顺序）。
+function StepThumb({ step, strokeOrder }: { step: Step; strokeOrder?: number[] }) {
   const ref = useRef<HTMLCanvasElement | null>(null);
   useEffect(() => {
     const cv = ref.current;
@@ -200,7 +254,9 @@ function StepThumb({ step }: { step: Step }) {
     ctx.scale(sc, sc);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    for (const st of step.strokes) {
+    const sIdxs = strokeOrder ?? step.strokes.map((_, i) => i);
+    for (const si of sIdxs) {
+      const st = step.strokes[si];
       if (isPatternFillStroke(st)) {
         renderPatternFillStroke(ctx, st);
       } else {
@@ -212,7 +268,7 @@ function StepThumb({ step }: { step: Step }) {
       }
     }
     ctx.restore();
-  }, [step]);
+  }, [step, strokeOrder]);
   return <canvas ref={ref} className="step-thumb" style={{ width: 44, height: 32 }} />;
 }
 
@@ -226,20 +282,41 @@ export function StepArranger() {
     return lastSlash > 0 ? [r.slice(0, lastSlash), r.slice(lastSlash + 1)] : ['', ''];
   }, [rest]);
 
-  const [drawing, setDrawing] = useState<Drawing | null>(null);
+  // 原始图案（只读，loadDrawing 的结果）+ 本地可编辑副本 localSteps（拆分步骤会改写它）。
+  // 其余字段（id/name/viewBox...）导出时从 raw 取；渲染/播放/列表读 localSteps。
+  const [rawDrawing, setRawDrawing] = useState<Drawing | null>(null);
+  const [localSteps, setLocalSteps] = useState<Step[]>([]);
   const [loadError, setLoadError] = useState(false);
   useEffect(() => {
     let active = true;
-    setDrawing(null);
+    setRawDrawing(null);
+    setLocalSteps([]);
     setLoadError(false);
     if (!categoryId || !drawingId) { setLoadError(true); return; }
     loadDrawing(categoryId, drawingId).then(d => {
       if (!active) return;
-      if (d) setDrawing(d);
+      if (d) { setRawDrawing(d); setLocalSteps(d.steps.map(s => ({ ...s, strokes: [...s.strokes] }))); }
       else setLoadError(true);
     });
     return () => { active = false; };
   }, [categoryId, drawingId]);
+  const drawing = useMemo<Drawing | null>(() => {
+    if (!rawDrawing) return null;
+    return { ...rawDrawing, steps: localSteps };
+  }, [rawDrawing, localSteps]);
+  // 换了图案：排序/选中/笔画编辑全部作废（localSteps 已被上面重置，这里清理其余状态）
+  useEffect(() => {
+    setSorted([]);
+    setSelected(null);
+    setHovered(null);
+    setHidden(new Set());
+    setStrokeOrders({});
+    setExpandedStrokeStep(null);
+    setStrokeHoverBoth(null);
+    setMergeSel(new Set());
+    setSplitPanel(null);
+    setHint(null);
+  }, [rawDrawing]);
 
   // 已排序步骤的"原下标"序列；未排序 = 剩余（保持原顺序）
   const [sorted, setSorted] = useState<number[]>([]);
@@ -277,9 +354,328 @@ export function StepArranger() {
     markDirty();
   };
 
+  // 步骤内笔画绘制顺序：{ 原步骤下标: 笔画下标数组 }，值是该步骤笔画的"绘制顺序"
+  // （[2,0,1] = 先画第3笔、再第1笔、再第2笔）。未设置的步骤按原顺序。
+  // 影响：播放生长顺序、画布实色/轮廓渲染顺序、缩略图、导出（strokes 按此顺序重排）。
+  const [strokeOrders, setStrokeOrders] = useState<Record<number, number[]>>({});
+  const strokeOrdersRef = useRef<Record<number, number[]>>({});
+  useEffect(() => { strokeOrdersRef.current = strokeOrders; }, [strokeOrders]);
+  // 展开笔画子列表查看/编辑顺序的步骤（原下标，一次一个）
+  const [expandedStrokeStep, setExpandedStrokeStep] = useState<number | null>(null);
+  // 隐藏笔画：key = `${步骤下标}:${笔画下标}`。隐藏后播放不播、画布不画、导出不含（列表里蓝色高亮，可随时恢复）。
+  const [hiddenStrokes, setHiddenStrokes] = useState<Set<string>>(new Set());
+  const hiddenStrokesRef = useRef<Set<string>>(new Set());
+  useEffect(() => { hiddenStrokesRef.current = hiddenStrokes; }, [hiddenStrokes]);
+  const toggleStrokeHidden = (stepIdx: number, si: number) => {
+    const key = `${stepIdx}:${si}`;
+    setHiddenStrokes(prev => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      return next;
+    });
+    markDirty();
+  };
+  // 步骤内"可见笔画"的绘制顺序：按 strokeOrders（未调序时原顺序），再剔除隐藏笔画
+  const strokeIdxOf = (stepIdx: number): number[] => {
+    const step = drawing?.steps[stepIdx];
+    if (!step) return [];
+    const order = strokeOrders[stepIdx] ?? step.strokes.map((_, i) => i);
+    return order.filter(si => !hiddenStrokes.has(`${stepIdx}:${si}`) && si >= 0 && si < step.strokes.length);
+  };
+  const moveStrokeInStep = (stepIdx: number, pos: number, dir: -1 | 1) => {
+    setSplitPanel(null);
+    setStrokeOrders(prev => {
+      const cur = prev[stepIdx] ?? drawing?.steps[stepIdx]?.strokes.map((_, i) => i) ?? [];
+      const next = [...cur];
+      const j = pos + dir;
+      if (j < 0 || j >= next.length) return prev;
+      [next[pos], next[j]] = [next[j], next[pos]];
+      return { ...prev, [stepIdx]: next };
+    });
+    markDirty();
+  };
+  const resetStrokeOrder = (stepIdx: number) => {
+    setStrokeOrders(prev => {
+      if (!prev[stepIdx]) return prev;
+      const next = { ...prev };
+      delete next[stepIdx];
+      return next;
+    });
+    setSplitPanel(null);
+    markDirty();
+  };
+  // 拆分步骤：把某步的 n 笔拆成 n 个单步（各含 1 笔），插到原位、保持相对顺序。
+  // 步骤数会变 -> 下标整体变化，sorted/selected/hover/strokeOrders/hidden/hiddenStrokes 全部按下标映射重建。
+  const splitStep = (stepIdx: number) => {
+    const step = drawing?.steps[stepIdx];
+    if (!step || step.strokes.length < 2) return;
+    const n = step.strokes.length;
+    const oldSteps = drawing!.steps;
+    const newSteps = oldSteps.flatMap((s, i) => {
+      if (i !== stepIdx) return [s];
+      return s.strokes.map((st, k) => ({ ...s, id: 0, tip: k === 0 ? (s.tip || '') : '', strokes: [st] }));
+    });
+    // 旧步骤下标 -> 新步骤下标数组（拆分步展开成 n 个）
+    const newIdxOfOld: number[][] = [];
+    {
+      let j = 0;
+      for (let i = 0; i < oldSteps.length; i++) {
+        if (i === stepIdx) { for (let k = 0; k < n; k++) newIdxOfOld.push([j + k]); }
+        else { newIdxOfOld.push([j]); }
+        j += i === stepIdx ? n : 1;
+      }
+    }
+    const mapSet = (prev: Set<number>) => {
+      const s = new Set<number>();
+      prev.forEach(i => { if (i < oldSteps.length) newIdxOfOld[i].forEach(x => s.add(x)); });
+      return s;
+    };
+    const mapRec = (prev: Record<number, number[]>) => {
+      const rec: Record<number, number[]> = {};
+      Object.keys(prev).forEach(k => {
+        const i = Number(k);
+        // 拆分步不复制：拆出来的每个新步只有 1 笔，无需自定义顺序（默认 [0]）
+        if (i < oldSteps.length && i !== stepIdx) newIdxOfOld[i].forEach(x => { rec[x] = prev[i]; });
+      });
+      return rec;
+    };
+    setLocalSteps(newSteps);
+    setSorted(prev => prev.flatMap(i => (i < oldSteps.length ? newIdxOfOld[i] : [])));
+    setSelected(prev => (prev != null && prev < oldSteps.length ? newIdxOfOld[prev][0] : null));
+    setHovered(prev => (prev != null && prev < oldSteps.length ? newIdxOfOld[prev][0] : null));
+    setHidden(prev => mapSet(prev));
+    setStrokeOrders(prev => mapRec(prev));
+    setHiddenStrokes(prev => {
+      const s = new Set<string>();
+      prev.forEach(key => {
+        const [si, bi] = key.split(':').map(Number);
+        if (si >= oldSteps.length) return;
+        if (si === stepIdx) {
+          // 拆分步：旧第 bi 笔 -> 新步 newIdxOfOld[stepIdx][bi] 的第 0 笔
+          s.add(`${newIdxOfOld[stepIdx][bi]}:0`);
+        } else {
+          // 非拆分步：只挪了下标，笔画下标不变
+          s.add(`${newIdxOfOld[si][0]}:${bi}`);
+        }
+      });
+      return s;
+    });
+    setStrokeHoverBoth(null);
+    setExpandedStrokeStep(null);
+    setSplitPanel(null);
+    markDirty();
+  };
+  // 笔画子列表里点击/悬停的单笔画（[原步骤下标, 原笔画下标]）：画布红色高亮预览
+  const [strokeHover, setStrokeHover] = useState<[number, number] | null>(null);
+  const strokeHoverRef = useRef<[number, number] | null>(null);
+  const setStrokeHoverBoth = (v: [number, number] | null) => { strokeHoverRef.current = v; setStrokeHover(v); markDirty(); };
+
+  // ---- 笔画级操作：拆段 / 合并（都改 localSteps 里该步的 strokes，且保持当前显示顺序） ----
+  // 选中要合并的笔画（[stepIdx, strokeIdx] 集合）；仅当前展开步骤可用，收起/换图案时清空
+  const [mergeSel, setMergeSel] = useState<Set<string>>(new Set());
+  const toggleMergeSel = (stepIdx: number, si: number) => {
+    const key = `${stepIdx}:${si}`;
+    setMergeSel(prev => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      return next;
+    });
+  };
+
+  // 用新的"显示顺序笔画"数组重建某步（重排 localSteps，并按 旧笔画下标->新下标 映射
+  // 重写 strokeOrders 与该步 hiddenStrokes）。newOrder 元素是 { from, stroke }（from=旧下标）。
+  const rebuildStepStrokes = (stepIdx: number, newOrder: { from: number; stroke: Stroke }[]) => {
+    setLocalSteps(prev => {
+      if (stepIdx < 0 || stepIdx >= prev.length) return prev;
+      const next = prev.slice();
+      next[stepIdx] = { ...next[stepIdx], strokes: newOrder.map(o => o.stroke) };
+      return next;
+    });
+    const posOf = new Map<number, number>();
+    newOrder.forEach((o, p) => posOf.set(o.from, p));
+    setStrokeOrders(prev => {
+      const arr = prev[stepIdx];
+      if (!arr) return prev;
+      const nextArr = arr.filter(f => posOf.has(f)).map(f => posOf.get(f)!);
+      const next = { ...prev };
+      if (nextArr.length === newOrder.length && nextArr.every((v, i) => v === i)) delete next[stepIdx];
+      else next[stepIdx] = nextArr;
+      return next;
+    });
+    setHiddenStrokes(prev => {
+      const keys = Array.from(prev).filter(k => k.startsWith(`${stepIdx}:`));
+      if (keys.length === 0) return prev;
+      const keySet = new Set(keys);
+      const next = new Set(Array.from(prev).filter(k => !keySet.has(k)));
+      keys.forEach(k => {
+        const bi = Number(k.split(':')[1]);
+        const np = posOf.get(bi);
+        if (np != null) next.add(`${stepIdx}:${np}`);
+      });
+      return next;
+    });
+    setMergeSel(new Set());
+    setSplitPanel(null);
+    markDirty();
+  };
+
+  // 拆段：把某笔按指定弧长比例 ratio(0..1) 切成前后两笔（仅线条；填色块是封闭多边形，
+  // 单切点无法切成两块合法填充，故不支持）。切点用 pointAtRatio 落在真实弧长位置，
+  // 两段共享切点保证连续；d 曲线无法可靠切分，退化为 points 近似串（丢 d）。
+  // 两段替换原笔、保持相对位置，可反复拆。ratio 收敛到 (0,1) 内避免空段。
+  const splitStrokeAt = (stepIdx: number, pos: number, ratio: number) => {
+    const step = drawing?.steps[stepIdx];
+    if (!step) return;
+    const order = strokeOrders[stepIdx] ?? step.strokes.map((_, i) => i);
+    const from = order[pos];
+    const st = step.strokes[from];
+    if (!st || isPatternFillStroke(st)) return;
+    const pts = st.points;
+    if (!pts || pts.length < 2) return;
+    const t = Math.max(0.01, Math.min(0.99, ratio));
+    const { si, cut } = pointAtRatio(pts, t);
+    const p1: [number, number][] = pts.slice(0, si).concat([cut]);
+    const p2: [number, number][] = [cut].concat(pts.slice(si));
+    const base = { width: st.width, color: st.color, opacity: st.opacity };
+    const mk = (points: [number, number][]): Stroke => {
+      const L = calculateStrokeLengths(points).totalLength;
+      return { ...base, points, length: Math.round(L * 1000) / 1000 };
+    };
+    const newOrder = order.map((f, p) => {
+      if (p !== pos) return { from: f, stroke: step.strokes[f] };
+      return [
+        { from: f, stroke: mk(p1) },
+        { from: f, stroke: mk(p2) },
+      ];
+    }).flat();
+    rebuildStepStrokes(stepIdx, newOrder);
+  };
+  // 默认拆点：最大转折处（无有效转折则中点）。供拆段面板滑块初值。
+  const defaultSplitRatio = (stepIdx: number, pos: number): number => {
+    const step = drawing?.steps[stepIdx];
+    if (!step) return 0.5;
+    const order = strokeOrders[stepIdx] ?? step.strokes.map((_, i) => i);
+    const st = step.strokes[order[pos]];
+    if (!st) return 0.5;
+    const mp = maxTurnPoint(st.points);
+    return mp ? mp.ratio : 0.5;
+  };
+  // 拆段面板：正在编辑拆点的那一行（key = `${stepIdx}:${pos}`）+ 当前滑块比例。
+  // 默认值=最大转折处，用户可用滑块改到 0~100% 任意位置。
+  const [splitPanel, setSplitPanel] = useState<{ key: string; ratio: number } | null>(null);
+  const openSplitPanel = (stepIdx: number, pos: number) => {
+    const key = `${stepIdx}:${pos}`;
+    setSplitPanel(prev => (prev?.key === key ? null : { key, ratio: defaultSplitRatio(stepIdx, pos) }));
+  };
+  const closeSplitPanel = () => setSplitPanel(null);
+  const setSplitRatio = (key: string, ratio: number) =>
+    setSplitPanel(prev => (prev && prev.key === key ? { ...prev, ratio } : prev));
+
+  // ---- 步骤内笔画拖拽排序（HTML5 拖放，同步骤列表口径：拖行 + 插入线指示）----
+  // from/pos 都是"显示顺序"下标（含隐藏行的完整 order 数组下标）。
+  const [strokeDrag, setStrokeDrag] = useState<{ stepIdx: number; from: number } | null>(null);
+  const [strokeDropPos, setStrokeDropPos] = useState<{ stepIdx: number; pos: number } | null>(null);
+  const onStrokeDragStart = (stepIdx: number, pos: number) => {
+    setStrokeDrag({ stepIdx, from: pos });
+    setStrokeDropPos(null);
+    setStrokeHoverBoth(null); // 拖拽中不做红色预览
+  };
+  const onStrokeDragEnd = () => { setStrokeDrag(null); setStrokeDropPos(null); };
+  const onStrokeRowDragOver = (e: React.DragEvent, stepIdx: number, pos: number) => {
+    e.preventDefault();
+    e.stopPropagation(); // 别冒泡到父级 step-item 的步骤拖拽
+    e.dataTransfer.dropEffect = 'move';
+    if (!strokeDrag || strokeDrag.stepIdx !== stepIdx) return;
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const target = e.clientY < rect.top + rect.height / 2 ? pos : pos + 1;
+    setStrokeDropPos(prev => (prev && prev.stepIdx === stepIdx && prev.pos === target ? prev : { stepIdx, pos: target }));
+  };
+  const onStrokeDrop = (e: React.DragEvent, stepIdx: number) => {
+    e.preventDefault();
+    e.stopPropagation(); // 别冒泡到父级 step-item 的步骤拖拽
+    const dp = strokeDropPos;
+    const from = strokeDrag?.stepIdx === stepIdx ? strokeDrag.from : -1;
+    setStrokeDrag(null);
+    setStrokeDropPos(null);
+    if (!dp || dp.stepIdx !== stepIdx || from < 0) return;
+    let to = dp.pos;
+    if (to > from) to -= 1; // 移除自身导致的下标偏移
+    if (to === from) return;
+    setStrokeOrders(prev => {
+      const cur = prev[stepIdx] ?? drawing?.steps[stepIdx]?.strokes.map((_, i) => i) ?? [];
+      const next = [...cur];
+      const [item] = next.splice(from, 1);
+      next.splice(to, 0, item);
+      const res = { ...prev };
+      if (next.every((v, i) => v === i)) delete res[stepIdx];
+      else res[stepIdx] = next;
+      return res;
+    });
+    setSplitPanel(null);
+    markDirty();
+  };
+
+  // 反向：把某笔的点序倒过来（播放从另一端开始画；对称图元无视觉差异）。
+  // 仅 lines——填色块是封闭多边形，反转点序不影响填充区域，无意义，禁用。
+  // d 曲线无法可靠反转，且渲染优先用 d——必须丢掉 d 否则反转不生效，退化为 points 折线
+  // （与拆段同口径）。长度不变（同一几何），length 保留。
+  const reverseStroke = (stepIdx: number, pos: number) => {
+    const step = drawing?.steps[stepIdx];
+    if (!step) return;
+    const order = strokeOrders[stepIdx] ?? step.strokes.map((_, i) => i);
+    const from = order[pos];
+    const st = step.strokes[from];
+    if (!st || isPatternFillStroke(st)) return;
+    const pts = st.points;
+    if (!pts || pts.length < 2) return;
+    const newPts: [number, number][] = pts.map(p => p).reverse();
+    const nextStroke: Stroke = {
+      width: st.width, color: st.color, fill: st.fill, type: st.type,
+      opacity: st.opacity, fillRule: st.fillRule, length: st.length, points: newPts,
+    };
+    const newOrder = order.map((f, p) => (p === pos ? { from: f, stroke: nextStroke } : { from: f, stroke: step.strokes[f] }));
+    rebuildStepStrokes(stepIdx, newOrder);
+  };
+  const mergeStrokes = (stepIdx: number) => {
+    const step = drawing?.steps[stepIdx];
+    if (!step) return;
+    const order = strokeOrders[stepIdx] ?? step.strokes.map((_, i) => i);
+    const pickedPos = order.map((f, p) => (mergeSel.has(`${stepIdx}:${f}`) ? p : -1)).filter(p => p >= 0);
+    if (pickedPos.length < 2) return;
+    const picked = pickedPos.map(p => order[p]);
+    // 全为普通线条才可合并（任一是填色块则不合并）
+    if (picked.some(f => isPatternFillStroke(step.strokes[f]))) return;
+    const first = step.strokes[picked[0]];
+    const mergedPts: [number, number][] = [];
+    picked.forEach(f => {
+      const pts = step.strokes[f].points;
+      if (!pts || pts.length === 0) return;
+      if (mergedPts.length > 0) {
+        // 若与上段终点重合则去重，避免折返尖角
+        const last = mergedPts[mergedPts.length - 1];
+        if (last[0] === pts[0][0] && last[1] === pts[0][1]) mergedPts.push(...pts.slice(1));
+        else mergedPts.push(...pts);
+      } else mergedPts.push(...pts);
+    });
+    if (mergedPts.length < 2) return;
+    const L = calculateStrokeLengths(mergedPts).totalLength;
+    const merged: Stroke = { width: first.width, color: first.color, opacity: first.opacity, points: mergedPts, length: Math.round(L * 1000) / 1000 };
+    // 新顺序：第一个勾选位放合并笔，其余勾选位删除，未勾选保持
+    const pickSet = new Set(picked);
+    let placed = false;
+    const newOrder = order.map(f => {
+      if (pickSet.has(f)) {
+        if (!placed) { placed = true; return { from: f, stroke: merged }; }
+        return null;
+      }
+      return { from: f, stroke: step.strokes[f] };
+    }).filter((o): o is { from: number; stroke: Stroke } => o !== null);
+    rebuildStepStrokes(stepIdx, newOrder);
+  };
+
   // ---- 播放（工具栏移植自 DrawingStudio：轮廓/填色/上一步/播放/下一步/重播/倍速/单步循环/进度条） ----
   // 播放顺序 = 导出顺序：已排序在前，未排序按原顺序追加在后（playOrder）。
-  // 与详情页同速（BASE_PLAY_PIXELS_PER_SECOND × 倍速 单位/秒，30Hz 限帧、真实 deltaTime 折算）。
+  // 与详情页同速（自适应基础速度 × 倍速 单位/秒，30Hz 限帧、真实 deltaTime 折算）。
   // 播放位置以 ref 为"时钟真源"（播放循环同步读写，不受 React 渲染时序影响），
   // 同步写 state 供列表/进度条渲染；每次变化 markDirty 让画布循环重画。
   const [play, setPlay] = useState<{ step: number; progress: number }>({ step: -1, progress: 0 });
@@ -311,13 +707,17 @@ export function StepArranger() {
     return out.filter(i => !hidden.has(i));
   }, [sorted, drawing, hidden]);
 
-  // 播放序列各步的播放长度（笔画弧长之和，填色记 0）
+  // 播放序列各步的播放长度（可见笔画弧长之和，填色记 0；隐藏笔画不计）
   const playOrderLens = useMemo(
     () => playOrder.map(i => {
       const st = drawing?.steps[i];
-      return st ? st.strokes.reduce((a, s) => a + getStrokePlayLength(s), 0) : 0;
+      if (!st) return 0;
+      let a = 0;
+      for (const si of strokeIdxOf(i)) a += getStrokePlayLength(st.strokes[si]);
+      return a;
     }),
-    [playOrder, drawing]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [playOrder, drawing, strokeOrders, hiddenStrokes]
   );
   // 前 n 步的总长度（进度条换算用；0 长度步退化为按 1 计，保证单调）
   const cumLen = useMemo(() => {
@@ -326,11 +726,17 @@ export function StepArranger() {
     return arr;
   }, [playOrderLens]);
 
-  // 重排/移入/移除/隐藏会改变播放序列 -> 播放进度作废（重置，避免越界）
+  // 基础速度按播放序列总弧长自适应（同 useDrawingPlayer）：简笔画→下限100，密排线→上限300
+  const baseSpeed = useMemo(
+    () => adaptiveBaseSpeed(playOrderLens.reduce((a, b) => a + b, 0)),
+    [playOrderLens]
+  );
+
+  // 重排/移入/移除/隐藏/隐藏笔画/拆分会改变播放序列 -> 播放进度作废（重置，避免越界）
   useEffect(() => {
     setPlaying(false);
     syncPlay({ step: -1, progress: 0 });
-  }, [sorted, hidden]);
+  }, [sorted, hidden, hiddenStrokes, localSteps]);
 
   const playDone = playOrder.length > 0 && play.step === playOrder.length - 1 && play.progress >= 1;
 
@@ -405,7 +811,7 @@ export function StepArranger() {
         const p = playPosRef.current;
         if (p.step < 0 || p.step >= n) { setPlaying(false); return; }
         const len = playOrderLens[p.step] || 1;
-        const np = p.progress + (dt / 1000) * BASE_PLAY_PIXELS_PER_SECOND * playSpeedRef.current / len;
+        const np = p.progress + (dt / 1000) * baseSpeed * playSpeedRef.current / len;
         if (np < 1) {
           syncPlay({ step: p.step, progress: np });
         } else if (loopRef.current) {
@@ -422,7 +828,7 @@ export function StepArranger() {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [playing, playOrder.length, playOrderLens]);
+  }, [playing, playOrder.length, playOrderLens, baseSpeed]);
 
   // ---- 画布：单层 canvas + 视图变换（缩放/平移） ----
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -485,7 +891,8 @@ export function StepArranger() {
         for (let i = 0; i < d.steps.length; i++) {
           if (hid.has(i)) continue;
           const step = d.steps[i];
-          for (const st of step.strokes) {
+          for (const si of strokeIdxOf(i)) {
+            const st = step.strokes[si];
             if (isPatternFillStroke(st)) { if (playFillsRef.current) renderPatternFillStroke(ctx, st); }
             else renderStroke(ctx, st, 1, '#333', false);
           }
@@ -503,7 +910,8 @@ export function StepArranger() {
           if (hid.has(idx)) continue;
           const step = d.steps[idx];
           if (!step) continue;
-          for (const st of step.strokes) {
+          for (const si of strokeIdxOf(idx)) {
+            const st = step.strokes[si];
             if (isPatternFillStroke(st)) { if (playFillsRef.current) renderPatternFillStroke(ctx, st); }
             else renderStroke(ctx, st, 1, '#000', false);
           }
@@ -514,36 +922,49 @@ export function StepArranger() {
       //      只画已播到 + 当前步生长。读 ref（播放循环是 30Hz 时钟源），
       //      不依赖闭包里的 play state，避免把 play 加进 effect 依赖导致每帧重建 rAF 循环。
       if (p0.step >= 0) {
-        renderPlayFrame(ctx, d, playOrder, p0, playFillsRef.current);
+        // 播放帧也走"可见笔画"口径：隐藏笔画不播（画布循环里读 ref，不依赖闭包 state）
+        const hidStrokes = hiddenStrokesRef.current;
+        renderPlayFrame(ctx, d, playOrder, p0, playFillsRef.current, (i) => {
+          const step = d.steps[i];
+          const ord = strokeOrdersRef.current[i] ?? step.strokes.map((_, k) => k);
+          return ord.filter(si => !hidStrokes.has(`${i}:${si}`));
+        });
       }
 
-      // 3) 高亮：选中（点击保持）> 悬停（临时），红色 + 外发光
-      const hl = selected ?? hovered;
-      const hlStep = hl != null ? d.steps[hl] : null;
-      if (hlStep) {
-        for (const st of hlStep.strokes) {
-          if (isPatternFillStroke(st)) {
-            ctx.beginPath();
-            polyPoints(ctx, st.points);
-            ctx.globalAlpha = 0.4;
-            ctx.fillStyle = '#E53935';
-            ctx.fill();
-            ctx.globalAlpha = 1;
-            ctx.lineWidth = 2;
-            ctx.strokeStyle = '#E53935';
-            ctx.stroke();
-          } else {
-            ctx.beginPath();
-            tracePoints(ctx, st.points);
-            // 先宽后窄描同一轨迹 = 外发光，高亮在实线之上也看得清
-            ctx.globalAlpha = 0.3;
-            ctx.lineWidth = st.width + 4;
-            ctx.strokeStyle = '#E53935';
-            ctx.stroke();
-            ctx.globalAlpha = 1;
-            ctx.lineWidth = st.width;
-            ctx.stroke();
-          }
+      // 3) 高亮：单笔画高亮（笔画列表点击/悬停）> 选中（点击保持）> 悬停（临时），红色 + 外发光
+      const drawStrokeHl = (st: Stroke) => {
+        if (isPatternFillStroke(st)) {
+          ctx.beginPath();
+          polyPoints(ctx, st.points);
+          ctx.globalAlpha = 0.4;
+          ctx.fillStyle = '#E53935';
+          ctx.fill();
+          ctx.globalAlpha = 1;
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = '#E53935';
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          tracePoints(ctx, st.points);
+          // 先宽后窄描同一轨迹 = 外发光，高亮在实线之上也看得清
+          ctx.globalAlpha = 0.3;
+          ctx.lineWidth = st.width + 4;
+          ctx.strokeStyle = '#E53935';
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+          ctx.lineWidth = st.width;
+          ctx.stroke();
+        }
+      };
+      if (strokeHoverRef.current) {
+        const [hs, hi] = strokeHoverRef.current;
+        const hst = d.steps[hs]?.strokes[hi];
+        if (hst) drawStrokeHl(hst);
+      } else {
+        const hl = selected ?? hovered;
+        const hlStep = hl != null ? d.steps[hl] : null;
+        if (hlStep) {
+          for (const st of hlStep.strokes) drawStrokeHl(st);
         }
       }
       ctx.restore();
@@ -576,7 +997,7 @@ export function StepArranger() {
     };
     animationId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(animationId);
-  }, [drawing, sorted, selected, hovered, hidden]);
+  }, [drawing, sorted, selected, hovered, hidden, strokeOrders, hiddenStrokes]);
 
   // 实时画布尺寸：直接读 DOM（窗口/布局变化时 clientWidth/Height 实时变，
   // 不用缓存；坐标换算走 getBoundingClientRect + clientWidth/Height，与绘制端同口径）
@@ -837,12 +1258,20 @@ export function StepArranger() {
     resetDrag();
   };
 
-  // ---- 导出完整图案 JSON（steps 重排 + id 重新编号；隐藏步骤不导出） ----
+  // ---- 导出完整图案 JSON（steps 重排 + id 重新编号；隐藏步骤/隐藏笔画不导出，笔画按调整后的顺序重排） ----
   const exportJson = () => {
     if (!drawing) return;
     try {
       const order = [...sorted, ...unsorted].filter(idx => !hiddenRef.current.has(idx));
-      const steps = order.map((idx, i) => ({ ...drawing.steps[idx], id: i + 1 }));
+      const so = strokeOrdersRef.current;
+      const hidStrokes = hiddenStrokesRef.current;
+      const steps = order.map((idx, i) => {
+        const s = drawing.steps[idx];
+        const ord = (so[idx] ?? s.strokes.map((_, k) => k)).filter(k => !hidStrokes.has(`${idx}:${k}`));
+        return ord.length === s.strokes.length && ord.every((k, p) => k === p)
+          ? { ...s, id: i + 1 }
+          : { ...s, id: i + 1, strokes: ord.map(k => s.strokes[k]) };
+      });
       const payload: Drawing = {
         id: drawing.id,
         name: drawing.name,
@@ -975,8 +1404,8 @@ export function StepArranger() {
                     const isDropBefore = dropPos === pos && dragIdx != null;
                     const isPlaying = play.step >= 0 && playOrder[play.step] === idx;
                     return (
+                      <Fragment key={`s-${idx}`}>
                       <div
-                        key={`s-${idx}`}
                         className={`step-item ${selected === idx ? 'sel' : ''} ${hovered === idx ? 'hover' : ''} ${isDropBefore ? 'drop-before' : ''} ${isPlaying ? 'playing' : ''} ${hidden.has(idx) ? 'hidden-step' : ''}`}
                         draggable
                         onDragStart={(e) => onDragStart(e, idx, 'sorted')}
@@ -988,17 +1417,112 @@ export function StepArranger() {
                         onPointerLeave={() => setHovered(h => (h === idx ? null : h))}
                       >
                         <span className="step-pos">{pos + 1}</span>
-                        <StepThumb step={step} />
+                        <StepThumb step={step} strokeOrder={strokeIdxOf(idx)} />
                         <span className="step-label" title={step.tip || `原第 ${idx + 1} 步`}>
                           原{idx + 1}步{step.tip ? ` · ${step.tip}` : ''}
                         </span>
                         <span className="step-ops" onPointerEnter={(e) => e.stopPropagation()}>
                           <button className={`step-op-btn hide ${hidden.has(idx) ? 'on' : ''}`} title={hidden.has(idx) ? '已隐藏（播放不播/导出不含，点此恢复）' : '隐藏（播放不播、导出不含）'} onClick={(e) => { e.stopPropagation(); toggleHidden(idx); }}>隐</button>
+                          {step.strokes.length > 1 && (
+                            <button className={`step-op-btn stroke-toggle ${expandedStrokeStep === idx ? 'on' : ''}`} title="笔画顺序（步骤内线条的绘制顺序）" onClick={(e) => { e.stopPropagation(); setStrokeHoverBoth(null); setMergeSel(new Set()); setSplitPanel(null); setExpandedStrokeStep(v => (v === idx ? null : idx)); }}>笔</button>
+                          )}
                           <button className="step-op-btn" title="上移" onClick={(e) => { e.stopPropagation(); moveStep(idx, -1); }}>↑</button>
                           <button className="step-op-btn" title="下移" onClick={(e) => { e.stopPropagation(); moveStep(idx, 1); }}>↓</button>
                           <button className="step-op-btn remove" title="移除（回到未排序）" onClick={(e) => { e.stopPropagation(); removeStep(idx); }}>×</button>
                         </span>
                       </div>
+                      {expandedStrokeStep === idx && (
+                        <div
+                          className="stroke-order-sub"
+                          onClick={(e) => e.stopPropagation()}
+                          onDragOver={(e) => { if (strokeDrag?.stepIdx === idx) { e.preventDefault(); e.stopPropagation(); } }}
+                          onDrop={(e) => onStrokeDrop(e, idx)}
+                        >
+                          <div className="stroke-sub-head">
+                            <span>笔画顺序（先画 → 后画）· 拖拽排序 · 点行画布预览</span>
+                            <span className="stroke-sub-head-btns">
+                              {step.strokes.length > 1 && (
+                                <button className="arrange-link-btn" title="把该步的每笔拆成独立步骤" onClick={(e) => { e.stopPropagation(); splitStep(idx); }}>拆步</button>
+                              )}
+                              <button
+                                className="arrange-link-btn"
+                                title="把勾选的笔画按顺序合并成一笔（填色块不可合并）"
+                                disabled={step.strokes.filter((_, si) => mergeSel.has(`${idx}:${si}`) && !isPatternFillStroke(step.strokes[si])).length < 2}
+                                onClick={(e) => { e.stopPropagation(); mergeStrokes(idx); }}
+                              >合并</button>
+                              {strokeOrders[idx] && (
+                                <button className="arrange-link-btn" onClick={() => resetStrokeOrder(idx)}>恢复原顺序</button>
+                              )}
+                            </span>
+                          </div>
+                          {(strokeOrders[idx] ?? step.strokes.map((_, i) => i)).map((si, p) => {
+                            const st = step.strokes[si];
+                            if (!st) return null;
+                            const isFill = isPatternFillStroke(st);
+                            const isSel = strokeHover?.[0] === idx && strokeHover?.[1] === si;
+                            const isHid = hiddenStrokes.has(`${idx}:${si}`);
+                            const splitKey = `${idx}:${p}`;
+                            return (
+                              <Fragment key={si}>
+                              {strokeDropPos?.stepIdx === idx && strokeDropPos.pos === p && <div className="stroke-drop-line" />}
+                              <div
+                                className={`stroke-row ${isSel ? 'sel' : ''} ${si !== p ? 'moved' : ''} ${isHid ? 'hid' : ''} ${strokeDrag?.stepIdx === idx && strokeDrag.from === p ? 'dragging' : ''}`}
+                                draggable
+                                onDragStart={(e) => { e.stopPropagation(); e.dataTransfer.effectAllowed = 'move'; onStrokeDragStart(idx, p); }}
+                                onDragEnd={onStrokeDragEnd}
+                                onDragOver={(e) => onStrokeRowDragOver(e, idx, p)}
+                                onDrop={(e) => { e.preventDefault(); onStrokeDrop(e, idx); }}
+                                title={`原第 ${si + 1} 笔，现排第 ${p + 1} 绘制${isHid ? '（已隐藏）' : ''} · 可拖拽排序`}
+                                onPointerEnter={() => setStrokeHoverBoth([idx, si])}
+                                onPointerLeave={() => { if (strokeHover?.[0] === idx && strokeHover?.[1] === si) setStrokeHoverBoth(null); }}
+                                onClick={() => setStrokeHoverBoth(isSel ? null : [idx, si])}
+                              >
+                                <input
+                                  type="checkbox"
+                                  className="stroke-merge-check"
+                                  checked={mergeSel.has(`${idx}:${si}`)}
+                                  disabled={isFill}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={() => toggleMergeSel(idx, si)}
+                                  title={isFill ? '填色块不可合并' : '勾选后点"合并"把这些笔画拼成一笔'}
+                                />
+                                <span className="stroke-pos">{p + 1}</span>
+                                <span className={`stroke-tag ${isFill ? 'fill' : ''}`}>{isFill ? '填色块' : `原笔${si + 1}`}</span>
+                                <span className="stroke-ops">
+                                  <button className={`stroke-op ${splitPanel?.key === splitKey ? 'on' : ''}`} title={isFill ? '填色块是封闭多边形，无法拆段' : '选择从哪里拆（默认最大转折处）'} disabled={isFill} onClick={() => openSplitPanel(idx, p)}>拆段</button>
+                                  <button className="stroke-op" title={isFill ? '填色块反转无意义' : '反向：播放从另一端开始画（改笔触方向）'} disabled={isFill} onClick={() => reverseStroke(idx, p)}>反向</button>
+                                  <button className={`stroke-op hide ${isHid ? 'on' : ''}`} title={isHid ? '已隐藏（播放不播/导出不含，点此恢复）' : '隐藏（播放不播、导出不含）'} onClick={() => toggleStrokeHidden(idx, si)}>{isHid ? '显' : '隐'}</button>
+                                  <button className="stroke-op" title="提前（先画）" disabled={p === 0} onClick={() => moveStrokeInStep(idx, p, -1)}>↑</button>
+                                  <button className="stroke-op" title="推后（后画）" disabled={p === step.strokes.length - 1} onClick={() => moveStrokeInStep(idx, p, 1)}>↓</button>
+                                </span>
+                              </div>
+                              {splitPanel?.key === splitKey && (
+                                <div className="split-panel" onClick={(e) => e.stopPropagation()}>
+                                  <div className="split-panel-row">
+                                    <span className="split-label">拆分位置</span>
+                                    <input
+                                      type="range" min="0" max="100" step="1"
+                                      value={Math.round(splitPanel.ratio * 100)}
+                                      onChange={(e) => setSplitRatio(splitKey, parseInt(e.target.value, 10) / 100)}
+                                      className="split-slider"
+                                    />
+                                    <span className="split-pct">{Math.round(splitPanel.ratio * 100)}%</span>
+                                  </div>
+                                  <div className="split-panel-row split-actions">
+                                    <button className="arrange-link-btn" title="滑块回到转折最大的位置" onClick={() => setSplitRatio(splitKey, defaultSplitRatio(idx, p))}>最大转折</button>
+                                    <span className="split-spacer" />
+                                    <button className="stroke-op cancel" onClick={closeSplitPanel}>取消</button>
+                                    <button className="stroke-op confirm" onClick={() => { splitStrokeAt(idx, p, splitPanel.ratio); closeSplitPanel(); }}>拆</button>
+                                  </div>
+                                </div>
+                              )}
+                              </Fragment>
+                            );
+                          })}
+                          {strokeDropPos?.stepIdx === idx && strokeDropPos.pos === (strokeOrders[idx] ?? step.strokes).length && <div className="stroke-drop-line" />}
+                        </div>
+                      )}
+                      </Fragment>
                     );
                   })}
                   {sorted.length === 0 && <div className="arrange-empty">在画布上圈选，或点击右侧"未排序"的步骤移入</div>}
@@ -1026,8 +1550,8 @@ export function StepArranger() {
                     // 未排序步在播放序列里排在已排序之后（导出顺序），播到它时同样高亮
                     const isPlaying = play.step >= 0 && playOrder[play.step] === idx;
                     return (
+                      <Fragment key={`u-${idx}`}>
                       <div
-                        key={`u-${idx}`}
                         className={`step-item unsorted-item ${selected === idx ? 'sel' : ''} ${hovered === idx ? 'hover' : ''} ${isPlaying ? 'playing' : ''} ${hidden.has(idx) ? 'hidden-step' : ''}`}
                         draggable
                         onDragStart={(e) => onDragStart(e, idx, 'unsorted')}
@@ -1038,15 +1562,110 @@ export function StepArranger() {
                         title="点击预览（画布红色高亮），点右侧 ＋ 移入已排序，或拖拽到上方指定位置"
                       >
                         <span className="step-pos dim">{idx + 1}</span>
-                        <StepThumb step={step} />
+                        <StepThumb step={step} strokeOrder={strokeIdxOf(idx)} />
                         <span className="step-label" title={step.tip || `原第 ${idx + 1} 步`}>
                           原{idx + 1}步{step.tip ? ` · ${step.tip}` : ''}
                         </span>
                         <span className="step-ops" onPointerEnter={(e) => e.stopPropagation()}>
                           <button className={`step-op-btn hide ${hidden.has(idx) ? 'on' : ''}`} title={hidden.has(idx) ? '已隐藏（播放不播/导出不含，点此恢复）' : '隐藏（播放不播、导出不含）'} onClick={(e) => { e.stopPropagation(); toggleHidden(idx); }}>隐</button>
+                          {step.strokes.length > 1 && (
+                            <button className={`step-op-btn stroke-toggle ${expandedStrokeStep === idx ? 'on' : ''}`} title="笔画顺序（步骤内线条的绘制顺序）" onClick={(e) => { e.stopPropagation(); setStrokeHoverBoth(null); setMergeSel(new Set()); setSplitPanel(null); setExpandedStrokeStep(v => (v === idx ? null : idx)); }}>笔</button>
+                          )}
                           <button className="step-op-btn add" title="移入已排序" onClick={(e) => { e.stopPropagation(); addStep(idx); }}>＋</button>
                         </span>
                       </div>
+                      {expandedStrokeStep === idx && (
+                        <div
+                          className="stroke-order-sub"
+                          onClick={(e) => e.stopPropagation()}
+                          onDragOver={(e) => { if (strokeDrag?.stepIdx === idx) { e.preventDefault(); e.stopPropagation(); } }}
+                          onDrop={(e) => onStrokeDrop(e, idx)}
+                        >
+                          <div className="stroke-sub-head">
+                            <span>笔画顺序（先画 → 后画）· 拖拽排序 · 点行画布预览</span>
+                            <span className="stroke-sub-head-btns">
+                              {step.strokes.length > 1 && (
+                                <button className="arrange-link-btn" title="把该步的每笔拆成独立步骤" onClick={(e) => { e.stopPropagation(); splitStep(idx); }}>拆步</button>
+                              )}
+                              <button
+                                className="arrange-link-btn"
+                                title="把勾选的笔画按顺序合并成一笔（填色块不可合并）"
+                                disabled={step.strokes.filter((_, si) => mergeSel.has(`${idx}:${si}`) && !isPatternFillStroke(step.strokes[si])).length < 2}
+                                onClick={(e) => { e.stopPropagation(); mergeStrokes(idx); }}
+                              >合并</button>
+                              {strokeOrders[idx] && (
+                                <button className="arrange-link-btn" onClick={() => resetStrokeOrder(idx)}>恢复原顺序</button>
+                              )}
+                            </span>
+                          </div>
+                          {(strokeOrders[idx] ?? step.strokes.map((_, i) => i)).map((si, p) => {
+                            const st = step.strokes[si];
+                            if (!st) return null;
+                            const isFill = isPatternFillStroke(st);
+                            const isSel = strokeHover?.[0] === idx && strokeHover?.[1] === si;
+                            const isHid = hiddenStrokes.has(`${idx}:${si}`);
+                            const splitKey = `${idx}:${p}`;
+                            return (
+                              <Fragment key={si}>
+                              {strokeDropPos?.stepIdx === idx && strokeDropPos.pos === p && <div className="stroke-drop-line" />}
+                              <div
+                                className={`stroke-row ${isSel ? 'sel' : ''} ${si !== p ? 'moved' : ''} ${isHid ? 'hid' : ''} ${strokeDrag?.stepIdx === idx && strokeDrag.from === p ? 'dragging' : ''}`}
+                                draggable
+                                onDragStart={(e) => { e.stopPropagation(); e.dataTransfer.effectAllowed = 'move'; onStrokeDragStart(idx, p); }}
+                                onDragEnd={onStrokeDragEnd}
+                                onDragOver={(e) => onStrokeRowDragOver(e, idx, p)}
+                                onDrop={(e) => { e.preventDefault(); onStrokeDrop(e, idx); }}
+                                title={`原第 ${si + 1} 笔，现排第 ${p + 1} 绘制${isHid ? '（已隐藏）' : ''} · 可拖拽排序`}
+                                onPointerEnter={() => setStrokeHoverBoth([idx, si])}
+                                onPointerLeave={() => { if (strokeHover?.[0] === idx && strokeHover?.[1] === si) setStrokeHoverBoth(null); }}
+                                onClick={() => setStrokeHoverBoth(isSel ? null : [idx, si])}
+                              >
+                                <input
+                                  type="checkbox"
+                                  className="stroke-merge-check"
+                                  checked={mergeSel.has(`${idx}:${si}`)}
+                                  disabled={isFill}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={() => toggleMergeSel(idx, si)}
+                                  title={isFill ? '填色块不可合并' : '勾选后点"合并"把这些笔画拼成一笔'}
+                                />
+                                <span className="stroke-pos">{p + 1}</span>
+                                <span className={`stroke-tag ${isFill ? 'fill' : ''}`}>{isFill ? '填色块' : `原笔${si + 1}`}</span>
+                                <span className="stroke-ops">
+                                  <button className={`stroke-op ${splitPanel?.key === splitKey ? 'on' : ''}`} title={isFill ? '填色块是封闭多边形，无法拆段' : '选择从哪里拆（默认最大转折处）'} disabled={isFill} onClick={() => openSplitPanel(idx, p)}>拆段</button>
+                                  <button className="stroke-op" title={isFill ? '填色块反转无意义' : '反向：播放从另一端开始画（改笔触方向）'} disabled={isFill} onClick={() => reverseStroke(idx, p)}>反向</button>
+                                  <button className={`stroke-op hide ${isHid ? 'on' : ''}`} title={isHid ? '已隐藏（播放不播/导出不含，点此恢复）' : '隐藏（播放不播、导出不含）'} onClick={() => toggleStrokeHidden(idx, si)}>{isHid ? '显' : '隐'}</button>
+                                  <button className="stroke-op" title="提前（先画）" disabled={p === 0} onClick={() => moveStrokeInStep(idx, p, -1)}>↑</button>
+                                  <button className="stroke-op" title="推后（后画）" disabled={p === step.strokes.length - 1} onClick={() => moveStrokeInStep(idx, p, 1)}>↓</button>
+                                </span>
+                              </div>
+                              {splitPanel?.key === splitKey && (
+                                <div className="split-panel" onClick={(e) => e.stopPropagation()}>
+                                  <div className="split-panel-row">
+                                    <span className="split-label">拆分位置</span>
+                                    <input
+                                      type="range" min="0" max="100" step="1"
+                                      value={Math.round(splitPanel.ratio * 100)}
+                                      onChange={(e) => setSplitRatio(splitKey, parseInt(e.target.value, 10) / 100)}
+                                      className="split-slider"
+                                    />
+                                    <span className="split-pct">{Math.round(splitPanel.ratio * 100)}%</span>
+                                  </div>
+                                  <div className="split-panel-row split-actions">
+                                    <button className="arrange-link-btn" title="滑块回到转折最大的位置" onClick={() => setSplitRatio(splitKey, defaultSplitRatio(idx, p))}>最大转折</button>
+                                    <span className="split-spacer" />
+                                    <button className="stroke-op cancel" onClick={closeSplitPanel}>取消</button>
+                                    <button className="stroke-op confirm" onClick={() => { splitStrokeAt(idx, p, splitPanel.ratio); closeSplitPanel(); }}>拆</button>
+                                  </div>
+                                </div>
+                              )}
+                              </Fragment>
+                            );
+                          })}
+                          {strokeDropPos?.stepIdx === idx && strokeDropPos.pos === (strokeOrders[idx] ?? step.strokes).length && <div className="stroke-drop-line" />}
+                        </div>
+                      )}
+                      </Fragment>
                     );
                   })}
                   {unsorted.length === 0 && <div className="arrange-empty">全部步骤已排序{unsortedOver ? '，松开放回可移除' : ''}</div>}

@@ -7,6 +7,11 @@
   ],
   "groups": [
     {
+      "id": "simple",
+      "name": "简笔画",
+      "emoji": "🖊️"
+    },
+    {
       "id": "featured",
       "name": "综合",
       "emoji": "✨"
@@ -27,6 +32,16 @@
       "emoji": "🌿"
     },
     {
+      "id": "landspace",
+      "name": "风景",
+      "emoji": "🏞️"
+    },
+    {
+      "id": "simple",
+      "name": "简笔画",
+      "emoji": "🖍️"
+    },
+    {
       "id": "tuberlin",
       "name": "万物",
       "emoji": "🎪"
@@ -35,18 +50,13 @@
       "id": "coloring",
       "name": "涂色本",
       "emoji": "🎨"
-    },
-    {
-      "id": "landspace",
-      "name": "landspace",
-      "emoji": "📁"
     }
   ],
   "categories": [
     {
       "id": "animals",
       "name": "动物",
-      "emoji": "",
+      "emoji": "🦁",
       "count": 89,
       "dir": "animals"
     },
@@ -381,8 +391,8 @@
     },
     {
       "id": "landspace",
-      "name": "landspace",
-      "emoji": "",
+      "name": "风景",
+      "emoji": "🏞️",
       "count": 15,
       "dir": "landspace"
     },
@@ -396,9 +406,65 @@
     {
       "id": "plants",
       "name": "植物",
-      "emoji": "",
+      "emoji": "🌿",
       "count": 45,
       "dir": "plants"
+    },
+    {
+      "id": "simple/交通工具",
+      "name": "交通",
+      "emoji": "🚂",
+      "count": 25,
+      "dir": "simple/交通工具"
+    },
+    {
+      "id": "simple/人物",
+      "name": "人物",
+      "emoji": "🧒",
+      "count": 18,
+      "dir": "simple/人物"
+    },
+    {
+      "id": "simple/动物",
+      "name": "动物",
+      "emoji": "🐰",
+      "count": 77,
+      "dir": "simple/动物"
+    },
+    {
+      "id": "simple/建筑",
+      "name": "建筑",
+      "emoji": "🏫",
+      "count": 17,
+      "dir": "simple/建筑"
+    },
+    {
+      "id": "simple/植物",
+      "name": "植物",
+      "emoji": "🌱",
+      "count": 47,
+      "dir": "simple/植物"
+    },
+    {
+      "id": "simple/生活物品",
+      "name": "生活物品",
+      "emoji": "🧸",
+      "count": 54,
+      "dir": "simple/生活物品"
+    },
+    {
+      "id": "simple/风景",
+      "name": "风景",
+      "emoji": "🌄",
+      "count": 16,
+      "dir": "simple/风景"
+    },
+    {
+      "id": "simple/食物",
+      "name": "食物",
+      "emoji": "🍓",
+      "count": 66,
+      "dir": "simple/食物"
     },
     {
       "id": "tuberlin/airplane",

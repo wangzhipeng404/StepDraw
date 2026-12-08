@@ -1886,8 +1886,8 @@ Page({
     const stepLengths = drawing.steps.map(step => getStepLength(step));
     const totalLength = stepLengths.reduce((sum, len) => sum + len, 0);
 
-    // 基础速度：与 web 端同值（1x = config.BASE_PLAY_PIXELS_PER_SECOND 单位/秒，原 100→300）
-    const basePixelsPerSecond = config.BASE_PLAY_PIXELS_PER_SECOND;
+    // 基础速度：按素材总弧长自适应（简笔画→下限100，密排线→上限300），口径同 web 端
+    const basePixelsPerSecond = config.adaptiveBaseSpeed(totalLength);
     const interval = 50; // 50ms 间隔
     const pixelsPerInterval = (basePixelsPerSecond * speed) * (interval / 1000);
 

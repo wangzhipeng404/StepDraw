@@ -14,10 +14,10 @@ from PIL import Image, ImageDraw, ImageColor
 
 # ==================== 路径与 IO 配置 ====================
 # 源 SVG 文件夹路径（脚本会遍历该目录下的所有 tag 子文件夹）
-SRC_ROOT = r"C:\Users\epro\Downloads\hiroshima\cocomaterial_svg"
+SRC_ROOT = r"C:\Users\epro\Downloads\hiroshima\painting\5000"
 
 # 转换后 JSON 和 PNG 缩略图的输出路径
-OUT_ROOT = r"C:\Users\epro\Downloads\hiroshima\cocomaterial"
+OUT_ROOT = r"C:\Users\epro\Downloads\hiroshima\painting\5000_out"
 
 # 是否覆盖已存在的文件：
 # 取值范围：True, False
