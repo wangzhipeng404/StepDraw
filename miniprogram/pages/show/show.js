@@ -988,7 +988,10 @@ Page({
         this.drawUserStroke(ctx, cur.stroke, sim.uProgress);
       }
     }
-    // 步骤字幕：底部中间（左下角"文"开关控制，录制中切换实时生效）
+    // 步骤字幕：底部中间（左下角"文"开关控制，录制中切换实时生效）。
+    // 复位为单位变换：上面的图案绘制套了 -recShift 偏移裁剪中央区域，字幕必须按录制
+    // 正方形自身的坐标系画，否则会被 recShiftY 顶到画面中间。
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     if (this.data.recShowTip) this._drawRecordTip(ctx, this._recTipText(sim), w, h);
     this._blitSceneToGL();
   },
