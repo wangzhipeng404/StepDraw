@@ -54,7 +54,8 @@ Page({
     hasUserStrokes: false,
     phaseText: '',
     showRecordBtn: false,
-    recording: false
+    recording: false,
+    recordProgress: 0
   },
 
   outlineCanvas: null,
@@ -666,6 +667,7 @@ Page({
 
   onCanvasTap() {
     if (this._recording || this._recordStarting) return;
+    if (this._swipeHandled) { this._swipeHandled = false; return; } // 刚是滑动调倍速，忽略这次 tap
     if (this._tapTimer) {
       clearTimeout(this._tapTimer);
       this._tapTimer = null;
@@ -694,6 +696,49 @@ Page({
     }
   },
 
+  // 倍速按档位循环增减：dir=1 上调、dir=-1 下调；到边界回绕
+  changeSpeedByStep(dir) {
+    const speeds = (config.PLAY_SPEED_STEPS && config.PLAY_SPEED_STEPS.length)
+      ? config.PLAY_SPEED_STEPS
+      : [0.5, 1, 1.5, 2, 3, 5];
+    const idx = speeds.indexOf(this.data.speed);
+    const len = speeds.length;
+    const nextIdx = ((idx === -1 ? 0 : idx) + dir + len) % len;
+    const next = speeds[nextIdx];
+    this.setData({ speed: next });
+    wx.showToast({ title: next + 'x', icon: 'none', duration: 800 });
+    if (this.data.playing) {
+      if (this.playTimer) { clearInterval(this.playTimer); this.playTimer = null; }
+      if (this._phase === 'user') this.startUserPlayback(false);
+      else this.startPlay();
+    }
+  },
+
+  // 页面垂直滑动调倍速：下拉(手指下移)加倍速、上拉(手指上移)减倍速。
+  // 用 touch 判定（原生 enablePullDownRefresh 做不了上拉，故改自定义手势）。
+  onTouchStart(e) {
+    const t = e.touches[0];
+    if (!t) return;
+    this._touchStartX = t.clientX;
+    this._touchStartY = t.clientY;
+    this._swipeHandled = false;
+  },
+
+  onTouchEnd(e) {
+    if (this._recording || this._recordStarting) return;
+    const sX = this._touchStartX;
+    const sY = this._touchStartY;
+    const t = (e.changedTouches && e.changedTouches[0]) || null;
+    if (sX == null || sY == null || !t) return;
+    const dy = t.clientY - sY;
+    const dx = t.clientX - sX;
+    const THRESHOLD = 60; // 触发阈值(px)，小于此距离视为点按，不误调倍速
+    if (Math.abs(dy) < THRESHOLD || Math.abs(dy) <= Math.abs(dx) * 1.2) return;
+    this._swipeHandled = true; // 抑制随后的 tap，避免误触播放/停止
+    if (dy > 0) this.changeSpeedByStep(1); // 下拉 → 加
+    else this.changeSpeedByStep(-1);       // 上拉 → 减
+  },
+
   onTogglePlayFills() {
     if (this._recording || this._recordStarting) return;
     this.setData({ playFills: !this.data.playFills });
@@ -714,13 +759,6 @@ Page({
   onCanvasLongPress() {
     if (this._recording || this._recordStarting) { this._stopRecording(true); return; }
     this.setData({ showRecordBtn: true });
-  },
-
-  onPullDownRefresh() {
-    wx.stopPullDownRefresh();
-    if (this._recording || this._recordStarting) return;
-    if (!this.data.drawing || !this.canvasesReady) return;
-    this.replayFromStart();
   },
 
   /* ==================== 录制：2D 场景 → WebGL 镜像 ==================== */
@@ -1085,6 +1123,44 @@ Page({
 
   _finishRecordRender() { this._recDone = true; },
 
+  // 计算录制进度百分比（0~100）：按已绘制弧长 / 总弧长。pattern 阶段按步骤像素推进，
+  // user 阶段累加全部图案步骤 + 用户笔迹。总弧长为 0 时返回 0。
+  _calcRecordProgress() {
+    const sim = this._rec;
+    if (!sim) return 0;
+    const stepLens = sim.stepLengths;
+    let patternTotal = 0;
+    for (let i = 0; i <= sim.endStep; i++) patternTotal += stepLens[i] || 0;
+    let userTotal = 0;
+    for (let i = 0; i < sim.uLens.length; i++) userTotal += sim.uLens[i] || 0;
+    const total = patternTotal + userTotal;
+    if (total <= 0) return 0;
+
+    let drawn = 0;
+    if (sim.phase === 'pattern') {
+      for (let i = 0; i < sim.step && i <= sim.endStep; i++) drawn += stepLens[i] || 0;
+      drawn += Math.max(0, Math.min(sim.stepPx, stepLens[sim.step] || 0));
+    } else {
+      drawn = patternTotal;
+      for (let i = 0; i < sim.uIndex; i++) drawn += sim.uLens[i] || 0;
+      if (sim.uIndex < sim.uLens.length) {
+        const len = sim.uLens[sim.uIndex] || 0;
+        drawn += Math.max(0, Math.min(1, sim.uProgress)) * len;
+      }
+    }
+    const pct = Math.round(Math.max(0, Math.min(100, drawn / total * 100)));
+    return pct;
+  },
+
+  // 节流更新录制进度到界面（约 100ms 一次），避免 20fps 下每帧 setData
+  _updateRecordProgress() {
+    const now = Date.now();
+    if (this._recProgLast && now - this._recProgLast < 100) return;
+    this._recProgLast = now;
+    const pct = this._calcRecordProgress();
+    if (pct !== this.data.recordProgress) this.setData({ recordProgress: pct });
+  },
+
   renderRecordLoop() {
     const REC_FPS = 20;
     const frameMs = 1000 / REC_FPS;
@@ -1123,6 +1199,7 @@ Page({
           try {
             self._renderTick();
             self._captureRecordFrame();
+            self._updateRecordProgress();
           } catch (e) {
             self._recErr = '渲染失败：' + ((e && e.message) || e);
             break;
@@ -1306,9 +1383,9 @@ Page({
     this._recorder = recorder;
     this._recording = true;
     this._recordStarting = false;
-    this.setData({ recording: true });
+    this._recProgLast = 0;
+    this.setData({ recording: true, recordProgress: 0 });
     this.renderRecordLoop();
-    wx.showToast({ title: '正在录制，点右下角可取消', icon: 'none', duration: 2000 });
   },
 
   async _stopRecording(discard) {

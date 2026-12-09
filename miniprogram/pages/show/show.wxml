@@ -1,9 +1,9 @@
 <!-- 一笔一笔 StepDraw - 小程序展示模式页 -->
 <!-- 入口一：长按分类卡片进入；入口二：详情页"放映"按钮（先播图案，再回放用户笔迹） -->
-<!-- 画布交互：单击 停止/启动播放，双击 显示/隐藏轮廓，长按 唤出右下角录制按钮；页面下拉 重新播放 -->
+<!-- 画布交互：单击 停止/启动播放，双击 显示/隐藏轮廓，长按 唤出右下角录制按钮；绘制区域下拉 加倍速，上拉 减倍速 -->
 <!-- 悬浮按钮：左下角 倍速切换（0.5~4x 轮询）；右下角 录制（长按唤出，点它才开始；录制中再点取消） -->
 <view class="show">
-  <view class="main-content">
+  <view class="main-content" bindtouchstart="onTouchStart" bindtouchend="onTouchEnd">
     <view class="canvas-wrapper">
       <view class="canvas-container">
         <view class="canvas-stack" style="width: {{canvasW}}px; height: {{canvasH}}px;">
@@ -46,5 +46,13 @@
   <view wx:if="{{showRecordBtn}}" class="record-fab {{recording ? 'recording' : ''}}" bindtap="onRecordTap" hover-class="record-fab-hover">
     <image wx:if="{{!recording}}" class="record-fab-icon" src="/images/showroom.png" mode="aspectFit" />
     <view wx:else class="record-fab-stop"></view>
+  </view>
+
+  <!-- 录制中 loading 遮罩：录制走离屏画布，可见画布暂停不绘制，用全屏遮罩反馈"正在生成视频"。
+       z-index(110) 高于底部各悬浮按钮(100)，但低于 record-fab(120)，保证右下角"取消"按钮仍可点 -->
+  <view class="recording-mask" wx:if="{{recording}}">
+    <view class="recording-spinner"></view>
+    <view class="recording-title">正在录制视频</view>
+    <view class="recording-sub">请保持本页面打开 · {{recordProgress}}%</view>
   </view>
 </view>
