@@ -44,11 +44,56 @@
     </view>
   </view>
 
+  <!-- 右下角排序悬浮按钮：与录制按钮同长按唤出，位于其上方；点它弹出步骤/笔画排序弹窗 -->
+  <view wx:if="{{showSortBtn}}" class="sort-fab" bindtap="onSortBtnTap" hover-class="record-fab-hover">
+    <text class="sort-fab-text">序</text>
+  </view>
+
   <!-- 右下角录制悬浮按钮：长按画布后显示（不再长按直接录制），点它确认后才开始录制；
        录制中变红 + 显示停止方块，再点一次取消 -->
   <view wx:if="{{showRecordBtn}}" class="record-fab {{recording ? 'recording' : ''}}" bindtap="onRecordTap" hover-class="record-fab-hover">
     <image wx:if="{{!recording}}" class="record-fab-icon" src="/images/showroom.png" mode="aspectFit" />
     <view wx:else class="record-fab-stop"></view>
+  </view>
+
+  <!-- 步骤/笔画排序弹窗：大步骤可上下移，展开某步可对其笔画上下移/拆线/勾选合并。
+       遮罩 + 内容卡（z-index 200 盖住悬浮按钮与录制遮罩）。点遮罩或"完成"关闭并应用新顺序 -->
+  <view class="sort-mask" wx:if="{{showSortPanel}}" bindtap="onSortPanelClose">
+    <view class="sort-panel" catchtap="noop">
+      <view class="sort-panel-head">
+        <text class="sort-panel-title">编辑绘制顺序</text>
+        <view class="sort-panel-close" bindtap="onSortPanelClose">完成</view>
+      </view>
+      <scroll-view class="sort-panel-body" scroll-y="true">
+        <block wx:if="{{editor}}" wx:for="{{editor.steps}}" wx:key="idx" wx:for-item="step" wx:for-index="si">
+          <view class="sort-step">
+            <view class="sort-step-row">
+              <text class="sort-step-no">{{si + 1}}</text>
+              <text class="sort-step-tip">{{step.tip}}</text>
+              <view class="sort-step-ops">
+                <view class="sort-ibtn {{si === 0 ? 'disabled' : ''}}" data-step="{{si}}" data-dir="{{-1}}" catchtap="onEditorStepMove">↑</view>
+                <view class="sort-ibtn {{si === editor.steps.length - 1 ? 'disabled' : ''}}" data-step="{{si}}" data-dir="{{1}}" catchtap="onEditorStepMove">↓</view>
+                <view class="sort-ibtn expand" data-step="{{si}}" catchtap="onEditorStepToggle">{{editor.expanded[si] ? '收起' : '笔'}}</view>
+              </view>
+            </view>
+            <view class="sort-strokes" wx:if="{{editor.expanded[si]}}">
+              <block wx:for="{{step.strokes}}" wx:key="idx" wx:for-item="stk" wx:for-index="pi">
+                <view class="sort-stroke-row">
+                  <checkbox class="sort-stroke-cb" checked="{{stk.mergeSel}}" data-step="{{si}}" data-pos="{{pi}}" bindchange="onEditorStrokeToggleMerge" />
+                  <text class="sort-stroke-no">{{pi + 1}}</text>
+                  <view class="sort-stroke-ops">
+                    <view class="sort-ibtn {{pi === 0 ? 'disabled' : ''}}" data-step="{{si}}" data-pos="{{pi}}" data-dir="{{-1}}" catchtap="onEditorStrokeMove">↑</view>
+                    <view class="sort-ibtn {{pi === step.strokes.length - 1 ? 'disabled' : ''}}" data-step="{{si}}" data-pos="{{pi}}" data-dir="{{1}}" catchtap="onEditorStrokeMove">↓</view>
+                    <view class="sort-ibtn split" data-step="{{si}}" data-pos="{{pi}}" catchtap="onEditorStrokeSplit">拆</view>
+                  </view>
+                </view>
+              </block>
+              <view class="sort-stroke-merge" data-step="{{si}}" catchtap="onEditorMerge">合并勾选的笔画</view>
+            </view>
+          </view>
+        </block>
+      </scroll-view>
+    </view>
   </view>
 
   <!-- 录制中 loading 遮罩：录制走离屏画布，可见画布暂停不绘制，用全屏遮罩反馈"正在生成视频"。

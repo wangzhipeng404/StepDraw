@@ -33,6 +33,50 @@ function getStepLength(step) {
   return step.strokes.reduce((sum, stroke) => sum + getStrokePlayLength(stroke), 0);
 }
 
+// 折线累计弧长数组（polylineCumLens）：lens[i] = 前 i 段总长，lens[0]=0
+function polylineCumLens(pts) {
+  const lens = [0];
+  for (let i = 1; i < pts.length; i++) lens.push(lens[i - 1] + distance(pts[i - 1], pts[i]));
+  return lens;
+}
+
+// 弧长比例 t(0..1) 对应的切点：si=落点段下标、f=段内比例、cut=切点坐标（供拆线滑块/最大转折定位）
+function pointAtRatio(pts, t) {
+  if (!pts || pts.length < 2) return { si: 1, f: 0, cut: pts ? pts[pts.length - 1] : null };
+  const lens = polylineCumLens(pts);
+  const total = lens[lens.length - 1];
+  if (total <= 0) return { si: 1, f: 0, cut: pts[1] || pts[0] };
+  const target = Math.max(0, Math.min(1, t)) * total;
+  let si = 1;
+  for (let i = 1; i < pts.length; i++) { if (lens[i] >= target) { si = i; break; } }
+  const segLen = lens[si] - lens[si - 1];
+  const f = segLen > 0 ? (target - lens[si - 1]) / segLen : 0;
+  const a = pts[si - 1], b = pts[si];
+  const cut = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+  return { si: si, f: f, cut: cut };
+}
+
+// 折线转折最大的内部顶点：相邻两段转向角最大的顶点，返回 {idx, ratio}；无有效转折返回 null
+function maxTurnPoint(pts) {
+  if (!pts || pts.length < 3) return null;
+  const lens = polylineCumLens(pts);
+  const total = lens[lens.length - 1];
+  if (total <= 0) return null;
+  let bestIdx = -1, bestTurn = 0;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const ax = pts[i][0] - pts[i - 1][0], ay = pts[i][1] - pts[i - 1][1];
+    const bx = pts[i + 1][0] - pts[i][0], by = pts[i + 1][1] - pts[i][1];
+    const la = Math.sqrt(ax * ax + ay * ay), lb = Math.sqrt(bx * bx + by * by);
+    if (la <= 0 || lb <= 0) continue;
+    let cos = (ax * bx + ay * by) / (la * lb);
+    cos = Math.max(-1, Math.min(1, cos));
+    const turn = Math.acos(cos); // 0=顺直, π=掉头
+    if (turn > bestTurn) { bestTurn = turn; bestIdx = i; }
+  }
+  if (bestIdx < 0) return null;
+  return { idx: bestIdx, ratio: lens[bestIdx] / total };
+}
+
 const config = require('../../config');
 const { tintMask } = require('../../utils/fill');
 const { getStrokePath, fillStrokePath } = require('../../utils/strokePath');
@@ -55,7 +99,10 @@ Page({
     phaseText: '',
     showRecordBtn: false,
     recording: false,
-    recordProgress: 0
+    recordProgress: 0,
+    showSortBtn: false,
+    showSortPanel: false,
+    editor: null
   },
 
   outlineCanvas: null,
@@ -758,7 +805,159 @@ Page({
 
   onCanvasLongPress() {
     if (this._recording || this._recordStarting) { this._stopRecording(true); return; }
-    this.setData({ showRecordBtn: true });
+    this.setData({ showRecordBtn: true, showSortBtn: true });
+  },
+
+  /* ==================== 步骤/笔画排序编辑（移植自 web StepArranger，无框选） ====================
+     交互：长按画布后在录制按钮上方浮现"序"按钮，点开弹窗编辑。
+     实现：直接 mutate this.data.drawing.steps（播放/录制都从它现算），每步操作后重建
+     列表镜像 editor，关闭时按新顺序重播。数据仅当前页生效，不做本地持久化。 */
+
+  // 排序弹窗内容卡上的空处理：仅用 catchtap 阻止冒泡到遮罩，避免点面板内部误关弹窗
+  noop() {},
+
+  onSortBtnTap() {
+    if (this._recording || this._recordStarting || this.data.showSortPanel) return;
+    if (!this.data.drawing) return;
+    if (this.playTimer) { clearInterval(this.playTimer); this.playTimer = null; }
+    this.setData({ showSortPanel: true });
+    this._rebuildEditor();
+  },
+
+  // 重建排序列表镜像（步骤 + 笔画），保留已展开的步骤，重置合并勾选
+  _rebuildEditor() {
+    const prev = this.data.editor || {};
+    const expanded = prev.expanded || {};
+    const steps = (this.data.drawing.steps || []).map(function (s, idx) {
+      return {
+        idx: idx,
+        tip: s.tip ? String(s.tip) : ('第 ' + (idx + 1) + ' 步'),
+        strokes: (s.strokes || []).map(function (st, si) {
+          return {
+            idx: si,
+            label: (st.tip ? String(st.tip) : '') || ('第 ' + (si + 1) + ' 笔'),
+            mergeSel: false
+          };
+        })
+      };
+    });
+    this.setData({ editor: { steps: steps, expanded: expanded } });
+  },
+
+  // 大步骤上移/下移
+  onEditorStepMove(e) {
+    const step = Number(e.currentTarget.dataset.step), dir = Number(e.currentTarget.dataset.dir);
+    const steps = this.data.drawing.steps;
+    const target = step + dir;
+    if (target < 0 || target >= steps.length) return;
+    const tmp = steps[step];
+    steps[step] = steps[target];
+    steps[target] = tmp;
+    this.setData({ drawing: { ...this.data.drawing } });
+    this._rebuildEditor();
+  },
+
+  // 展开/收起某步骤的笔画列表
+  onEditorStepToggle(e) {
+    const idx = Number(e.currentTarget.dataset.step);
+    const expanded = this.data.editor.expanded;
+    expanded[idx] = !expanded[idx];
+    this.setData({ editor: { ...this.data.editor, expanded: expanded } });
+  },
+
+  // 步骤内笔画上移/下移
+  onEditorStrokeMove(e) {
+    const step = Number(e.currentTarget.dataset.step), pos = Number(e.currentTarget.dataset.pos), dir = Number(e.currentTarget.dataset.dir);
+    const strokes = this.data.drawing.steps[step].strokes;
+    const target = pos + dir;
+    if (target < 0 || target >= strokes.length) return;
+    const tmp = strokes[pos];
+    strokes[pos] = strokes[target];
+    strokes[target] = tmp;
+    this.setData({ drawing: { ...this.data.drawing } });
+    this._rebuildEditor();
+  },
+
+  // 拆线：把某笔画在最大转折处（无转折则中点）切成两笔
+  onEditorStrokeSplit(e) {
+    const step = Number(e.currentTarget.dataset.step), pos = Number(e.currentTarget.dataset.pos);
+    const st = this.data.drawing.steps[step].strokes[pos];
+    if (!st || isPatternFillStroke(st)) return;
+    const pts = st.points;
+    if (!pts || pts.length < 3) { wx.showToast({ title: '笔画太短，无法拆分', icon: 'none' }); return; }
+    const mp = maxTurnPoint(pts);
+    const ratio = mp ? mp.ratio : 0.5;
+    const r = pointAtRatio(pts, ratio);
+    const p1 = pts.slice(0, r.si).concat([r.cut]);
+    const p2 = [r.cut].concat(pts.slice(r.si));
+    if (p1.length < 2 || p2.length < 2) { wx.showToast({ title: '无法拆分该笔画', icon: 'none' }); return; }
+    const mk = function (points) { return { width: st.width, color: st.color, opacity: st.opacity, points: points }; };
+    const strokes = this.data.drawing.steps[step].strokes;
+    strokes.splice(pos, 1, mk(p1), mk(p2));
+    this.setData({ drawing: { ...this.data.drawing } });
+    this._rebuildEditor();
+    wx.showToast({ title: '已拆为 2 笔', icon: 'none' });
+  },
+
+  // 勾选/取消勾选某笔画（合并用）
+  onEditorStrokeToggleMerge(e) {
+    const step = Number(e.currentTarget.dataset.step), pos = Number(e.currentTarget.dataset.pos);
+    const cur = this.data.editor.steps[step].strokes[pos].mergeSel;
+    this.setData({ ['editor.steps[' + step + '].strokes[' + pos + '].mergeSel']: !cur });
+  },
+
+  // 合并：把当前步骤内勾选的笔画（按顺序）拼成一条
+  onEditorMerge(e) {
+    const step = Number(e.currentTarget.dataset.step);
+    const items = this.data.editor.steps[step].strokes;
+    const picked = [];
+    items.forEach(function (s, pos) { if (s.mergeSel) picked.push(pos); });
+    if (picked.length < 2) { wx.showToast({ title: '至少勾选 2 笔再合并', icon: 'none' }); return; }
+    const strokes = this.data.drawing.steps[step].strokes;
+    if (picked.some(function (pos) { return isPatternFillStroke(strokes[pos]); })) {
+      wx.showToast({ title: '含填色块，无法合并', icon: 'none' }); return;
+    }
+    const mergedPts = [];
+    picked.forEach(function (pos) {
+      const pts = strokes[pos].points;
+      if (!pts || !pts.length) return;
+      if (mergedPts.length > 0) {
+        const last = mergedPts[mergedPts.length - 1];
+        if (last[0] === pts[0][0] && last[1] === pts[0][1]) mergedPts.push(...pts.slice(1));
+        else mergedPts.push(...pts);
+      } else mergedPts.push(...pts);
+    });
+    if (mergedPts.length < 2) { wx.showToast({ title: '无法合并', icon: 'none' }); return; }
+    const first = strokes[picked[0]];
+    const merged = { width: first.width, color: first.color, opacity: first.opacity, points: mergedPts };
+    const pickedSet = {};
+    picked.forEach(function (pos) { pickedSet[pos] = true; });
+    const newStrokes = [];
+    let placed = false;
+    for (let i = 0; i < strokes.length; i++) {
+      if (pickedSet[i]) { if (!placed) { newStrokes.push(merged); placed = true; } }
+      else newStrokes.push(strokes[i]);
+    }
+    this.data.drawing.steps[step].strokes = newStrokes;
+    this.setData({ drawing: { ...this.data.drawing } });
+    this._rebuildEditor();
+    wx.showToast({ title: '已合并', icon: 'none' });
+  },
+
+  // 关闭排序弹窗：按新顺序重播（编辑已写回 drawing.steps，播放/录制自动生效）
+  onSortPanelClose() {
+    this.setData({ showSortPanel: false });
+    if (!this.data.drawing || !this.canvasesReady) return;
+    this._fillTintCache = {};
+    this.userIndex = 0;
+    this.userProgress = 0;
+    this._phase = 'pattern';
+    this._doneKey = null;
+    this._outlineKey = null; // 拆线/合并会改变笔画几何，强制重建完整轮廓底图
+    this.setData({ currentStep: 0, progress: 0, globalProgress: 0, phaseText: '' });
+    this.drawOutlineLayer();
+    this.startPlay();
+    this.setData({ playing: true });
   },
 
   /* ==================== 录制：2D 场景 → WebGL 镜像 ==================== */
