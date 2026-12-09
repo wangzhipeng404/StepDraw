@@ -3,7 +3,7 @@
 <!-- 画布交互：单击 停止/启动播放，双击 显示/隐藏轮廓；页面下拉 重新播放 -->
 <!-- 悬浮按钮：左下角 倍速切换（0.5~4x 轮询）；右下角 录制发布（open-type 钩子） -->
 <view class="show">
-  <view class="main-content">
+  <view class="main-content" bindtouchstart="onTouchStart" bindtouchend="onTouchEnd">
     <view class="canvas-wrapper">
       <view class="canvas-container">
         <view class="canvas-stack" style="width: {{canvasW}}px; height: {{canvasH}}px;">
@@ -17,6 +17,7 @@
             id="outlineCanvas"
             class="drawing-canvas"
             bindtap="onCanvasTap"
+            bindlongpress="onCanvasLongPress"
           ></canvas>
         </view>
         <!-- 步骤提示固定在左下角（纯展示，无交互），抬到倍速按钮上方；放映回放阶段显示"你的作品" -->
@@ -39,6 +40,11 @@
     </view>
   </view>
 
+  <!-- 右下角排序悬浮按钮：长按画布后显示，位于录制按钮上方；点它弹出步骤/笔画排序弹窗 -->
+  <view tt:if="{{showSortBtn}}" class="sort-fab" bindtap="onSortBtnTap">
+    <text class="sort-fab-text">序</text>
+  </view>
+
   <!-- 右下角悬浮按钮：open-type="uploadDouyinVideo" 触发 onUploadDouyinVideo 钩子
        （钩子内 await 录完这段播放，再把视频交给抖音官方发布器）。
        录制中加红点，再点一次取消。 -->
@@ -46,4 +52,48 @@
     <image class="record-fab-icon" src="/images/tiktok.png" mode="aspectFit" />
     <view tt:if="{{recording}}" class="record-fab-dot"></view>
   </button>
+
+  <!-- 步骤/笔画排序弹窗：大步骤可上下移，展开某步可对其笔画上下移/拆线/合并/反向/隐藏。
+       遮罩 + 内容卡（z-index 200 盖住悬浮按钮）。点遮罩或"完成"关闭并应用新顺序 -->
+  <view class="sort-mask" tt:if="{{showSortPanel}}" bindtap="onSortPanelClose">
+    <view class="sort-panel" catchtap="noop">
+      <view class="sort-panel-head">
+        <text class="sort-panel-title">编辑绘制顺序</text>
+        <view class="sort-panel-close" bindtap="onSortPanelClose">完成</view>
+      </view>
+      <scroll-view class="sort-panel-body" scroll-y="true">
+        <block tt:if="{{editor}}" tt:for="{{editor.steps}}" tt:key="idx" tt:for-item="step" tt:for-index="si">
+          <view class="sort-step">
+            <view class="sort-step-row">
+              <text class="sort-step-no">{{si + 1}}</text>
+              <image tt:if="{{step.thumb}}" class="sort-thumb" src="{{step.thumb}}" mode="aspectFit" />
+              <text class="sort-step-tip">{{step.tip}}</text>
+              <view class="sort-step-ops">
+                <view class="sort-ibtn {{si === 0 ? 'disabled' : ''}}" data-step="{{si}}" data-dir="{{-1}}" catchtap="onEditorStepMove">↑</view>
+                <view class="sort-ibtn {{si === editor.steps.length - 1 ? 'disabled' : ''}}" data-step="{{si}}" data-dir="{{1}}" catchtap="onEditorStepMove">↓</view>
+                <view class="sort-ibtn expand" data-step="{{si}}" catchtap="onEditorStepToggle">{{editor.expanded[si] ? '收起' : '笔'}}</view>
+              </view>
+            </view>
+            <view class="sort-strokes" tt:if="{{editor.expanded[si]}}">
+              <block tt:for="{{step.strokes}}" tt:key="idx" tt:for-item="stk" tt:for-index="pi">
+                <view class="sort-stroke-row">
+                  <view class="sort-stroke-cb {{stk.mergeSel ? 'checked' : ''}}" data-step="{{si}}" data-pos="{{pi}}" catchtap="onEditorStrokeToggleMerge"></view>
+                  <image tt:if="{{stk.thumb}}" class="sort-thumb-sm {{stk.hidden ? 'dim' : ''}}" src="{{stk.thumb}}" mode="aspectFit" />
+                  <text class="sort-stroke-no {{stk.hidden ? 'dim' : ''}}">{{pi + 1}}</text>
+                  <view class="sort-stroke-ops">
+                    <view class="sort-ibtn {{pi === 0 ? 'disabled' : ''}}" data-step="{{si}}" data-pos="{{pi}}" data-dir="{{-1}}" catchtap="onEditorStrokeMove">↑</view>
+                    <view class="sort-ibtn {{pi === step.strokes.length - 1 ? 'disabled' : ''}}" data-step="{{si}}" data-pos="{{pi}}" data-dir="{{1}}" catchtap="onEditorStrokeMove">↓</view>
+                    <view class="sort-ibtn rev" data-step="{{si}}" data-pos="{{pi}}" catchtap="onEditorStrokeReverse">反</view>
+                    <view class="sort-ibtn split" data-step="{{si}}" data-pos="{{pi}}" catchtap="onEditorStrokeSplit">拆</view>
+                    <view class="sort-ibtn hide {{stk.hidden ? 'active' : ''}}" data-step="{{si}}" data-pos="{{pi}}" catchtap="onEditorStrokeToggleHidden">{{stk.hidden ? '显' : '隐'}}</view>
+                  </view>
+                </view>
+              </block>
+              <view class="sort-stroke-merge" data-step="{{si}}" catchtap="onEditorMerge">合并勾选的笔画</view>
+            </view>
+          </view>
+        </block>
+      </scroll-view>
+    </view>
+  </view>
 </view>

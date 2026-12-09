@@ -38,8 +38,53 @@ function isPatternFillStroke(stroke) {
 // 真实手感；缺省回退 points 折线弧长）。与 web 端 getStrokePlayLength 一致。
 function getStrokePlayLength(stroke) {
   if (isPatternFillStroke(stroke)) return 0;
+  if (stroke.hidden) return 0; // 隐藏笔画不占播放时间
   if (typeof stroke.length === 'number' && stroke.length > 0) return stroke.length;
   return getStrokeLength(stroke);
+}
+
+// 折线累计弧长数组（polylineCumLens）：lens[i] = 前 i 段总长，lens[0]=0
+function polylineCumLens(pts) {
+  const lens = [0];
+  for (let i = 1; i < pts.length; i++) lens.push(lens[i - 1] + distance(pts[i - 1], pts[i]));
+  return lens;
+}
+
+// 弧长比例 t(0..1) 对应的切点：si=落点段下标、f=段内比例、cut=切点坐标（供拆线定位最大转折处）
+function pointAtRatio(pts, t) {
+  if (!pts || pts.length < 2) return { si: 1, f: 0, cut: pts ? pts[pts.length - 1] : null };
+  const lens = polylineCumLens(pts);
+  const total = lens[lens.length - 1];
+  if (total <= 0) return { si: 1, f: 0, cut: pts[1] || pts[0] };
+  const target = Math.max(0, Math.min(1, t)) * total;
+  let si = 1;
+  for (let i = 1; i < pts.length; i++) { if (lens[i] >= target) { si = i; break; } }
+  const segLen = lens[si] - lens[si - 1];
+  const f = segLen > 0 ? (target - lens[si - 1]) / segLen : 0;
+  const a = pts[si - 1], b = pts[si];
+  const cut = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+  return { si: si, f: f, cut: cut };
+}
+
+// 折线转折最大的内部顶点：相邻两段转向角最大的顶点，返回 {idx, ratio}；无有效转折返回 null
+function maxTurnPoint(pts) {
+  if (!pts || pts.length < 3) return null;
+  const lens = polylineCumLens(pts);
+  const total = lens[lens.length - 1];
+  if (total <= 0) return null;
+  let bestIdx = -1, bestTurn = 0;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const ax = pts[i][0] - pts[i - 1][0], ay = pts[i][1] - pts[i - 1][1];
+    const bx = pts[i + 1][0] - pts[i][0], by = pts[i + 1][1] - pts[i][1];
+    const la = Math.sqrt(ax * ax + ay * ay), lb = Math.sqrt(bx * bx + by * by);
+    if (la <= 0 || lb <= 0) continue;
+    let cos = (ax * bx + ay * by) / (la * lb);
+    cos = Math.max(-1, Math.min(1, cos));
+    const turn = Math.acos(cos); // 0=顺直, π=掉头
+    if (turn > bestTurn) { bestTurn = turn; bestIdx = i; }
+  }
+  if (bestIdx < 0) return null;
+  return { idx: bestIdx, ratio: lens[bestIdx] / total };
 }
 
 // 画一个填色步骤：viewBox 坐标系，调用方已 apply 变换。
@@ -108,7 +153,11 @@ Page({
     // 用户内容回放阶段的提示文案（非空时覆盖右下角步骤提示）
     phaseText: '',
     // 是否正在录制（右下角悬浮按钮的录制态：显示红点，点击可取消）
-    recording: false
+    recording: false,
+    // 排序编辑：长按画布唤出"序"按钮 + 底部排序弹窗（步骤/笔画排序、拆/并/反/隐、缩略图）
+    showSortBtn: false,
+    showSortPanel: false,
+    editor: null
   },
 
   // 单层画布：只播放图案，没有用户绘制，不需要三层
@@ -287,6 +336,304 @@ Page({
     if (this._recording || this._recordStarting) return; // 录制中忽略（与倍速切换同口径）
     this.setData({ playFills: !this.data.playFills });
     this.drawOutlineLayer();
+    if (this.data.playing) {
+      if (this.playTimer) { clearInterval(this.playTimer); this.playTimer = null; }
+      if (this._phase === 'user') this.startUserPlayback(false);
+      else this.startPlay();
+    }
+  },
+
+  // 长按画布：唤出排序按钮（抖音端录制按钮是常驻原生发布按钮，无需长按唤出，
+  // 故长按只负责显示"序"按钮）
+  onCanvasLongPress() {
+    if (this._recording || this._recordStarting) return;
+    this.setData({ showSortBtn: true });
+  },
+
+  /* ==================== 步骤/笔画排序编辑（移植自微信 show 页，无框选） ====================
+     交互：长按画布后在录制按钮上方浮现"序"按钮，点开底部弹窗编辑。
+     实现：直接 mutate this.data.drawing.steps（播放/录制都从它现算），每步操作后重建
+     列表镜像 editor，关闭时复用 replayFromStart 按新顺序重播。仅当前页生效。 */
+
+  // 排序弹窗内容卡上的空处理：仅用 catchtap 阻止冒泡到遮罩，避免点面板内部误关弹窗
+  noop() {},
+
+  onSortBtnTap() {
+    if (this._recording || this._recordStarting || this.data.showSortPanel) return;
+    if (!this.data.drawing) return;
+    if (this.playTimer) { clearInterval(this.playTimer); this.playTimer = null; }
+    this.setData({ showSortPanel: true });
+    this._rebuildEditor();
+  },
+
+  // 把若干笔画（viewBox 坐标）渲染成 64x64 缩略图 dataURL：白底深灰线，
+  // 按整体包围盒居中适配。toDataURL 个别基础库可能不可用，失败返回空串（降级不显示缩略图）。
+  _renderStrokeThumb(strokes) {
+    if (!tt.createOffscreenCanvas) return '';
+    const size = 64;
+    let canvas = this._thumbCanvas;
+    if (!canvas) {
+      try { canvas = tt.createOffscreenCanvas({ type: '2d', width: size, height: size }); }
+      catch (e) { return ''; }
+      if (!canvas) return '';
+      this._thumbCanvas = canvas;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return '';
+
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, has = false;
+    for (let i = 0; i < strokes.length; i++) {
+      const pts = (strokes[i] && strokes[i].points) || [];
+      for (let j = 0; j < pts.length; j++) {
+        const x = pts[j][0], y = pts[j][1];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        has = true;
+      }
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, size, size);
+    if (!has) return this._thumbToDataUrl(canvas);
+
+    const w = maxX - minX, h = maxY - minY;
+    if (w <= 0 && h <= 0) {
+      ctx.fillStyle = '#333';
+      ctx.beginPath(); ctx.arc(size / 2, size / 2, 2, 0, Math.PI * 2); ctx.fill();
+      return this._thumbToDataUrl(canvas);
+    }
+    const pad = size * 0.16;
+    const scale = Math.min((size - pad * 2) / Math.max(w, 1), (size - pad * 2) / Math.max(h, 1));
+    const offX = pad + (size - pad * 2 - w * scale) / 2 - minX * scale;
+    const offY = pad + (size - pad * 2 - h * scale) / 2 - minY * scale;
+    const lw = Math.max(1.2, Math.min(3, size * 0.03));
+    ctx.strokeStyle = '#222';
+    ctx.lineWidth = lw;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (let i = 0; i < strokes.length; i++) {
+      const st = strokes[i];
+      const pts = (st && st.points) || [];
+      if (pts.length < 2) continue;
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0] * scale + offX, pts[0][1] * scale + offY);
+      for (let j = 1; j < pts.length; j++) ctx.lineTo(pts[j][0] * scale + offX, pts[j][1] * scale + offY);
+      ctx.stroke();
+    }
+    return this._thumbToDataUrl(canvas);
+  },
+
+  _thumbToDataUrl(canvas) {
+    try { return canvas.toDataURL ? canvas.toDataURL() : ''; } catch (e) { return ''; }
+  },
+
+  // 重建排序列表镜像（步骤 + 笔画），保留已展开的步骤，重置合并勾选，重绘缩略图
+  _rebuildEditor() {
+    const prev = this.data.editor || {};
+    const expanded = prev.expanded || {};
+    const steps = (this.data.drawing.steps || []).map(function (s, idx) {
+      const strokes = (s.strokes || []).map(function (st, si) {
+        const item = {
+          idx: si,
+          label: (st.tip ? String(st.tip) : '') || ('第 ' + (si + 1) + ' 笔'),
+          mergeSel: false,
+          hidden: !!st.hidden
+        };
+        if (expanded[idx]) item.thumb = this._renderStrokeThumb([st]);
+        return item;
+      }.bind(this));
+      return {
+        idx: idx,
+        tip: s.tip ? String(s.tip) : ('第 ' + (idx + 1) + ' 步'),
+        thumb: this._renderStrokeThumb((s.strokes || []).filter(function (st) { return !st.hidden; })),
+        strokes: strokes
+      };
+    }.bind(this));
+    this.setData({ editor: { steps: steps, expanded: expanded } });
+  },
+
+  // 大步骤上移/下移
+  onEditorStepMove(e) {
+    const step = Number(e.currentTarget.dataset.step), dir = Number(e.currentTarget.dataset.dir);
+    const steps = this.data.drawing.steps;
+    const target = step + dir;
+    if (target < 0 || target >= steps.length) return;
+    const tmp = steps[step];
+    steps[step] = steps[target];
+    steps[target] = tmp;
+    this.setData({ drawing: { ...this.data.drawing } });
+    this._rebuildEditor();
+  },
+
+  // 展开/收起某步骤的笔画列表（展开时渲染该步每笔的缩略图）
+  onEditorStepToggle(e) {
+    const idx = Number(e.currentTarget.dataset.step);
+    const editor = this.data.editor;
+    const expanded = editor.expanded;
+    expanded[idx] = !expanded[idx];
+    const steps = editor.steps.slice();
+    if (expanded[idx]) {
+      const src = this.data.drawing.steps[idx].strokes;
+      const stItems = (steps[idx].strokes || []).map(function (item, si) {
+        return Object.assign({}, item, { thumb: this._renderStrokeThumb([src[si]]) });
+      }.bind(this));
+      steps[idx] = Object.assign({}, steps[idx], { strokes: stItems });
+    }
+    this.setData({ editor: { steps: steps, expanded: expanded } });
+  },
+
+  // 步骤内笔画上移/下移
+  onEditorStrokeMove(e) {
+    const step = Number(e.currentTarget.dataset.step), pos = Number(e.currentTarget.dataset.pos), dir = Number(e.currentTarget.dataset.dir);
+    const strokes = this.data.drawing.steps[step].strokes;
+    const target = pos + dir;
+    if (target < 0 || target >= strokes.length) return;
+    const tmp = strokes[pos];
+    strokes[pos] = strokes[target];
+    strokes[target] = tmp;
+    this.setData({ drawing: { ...this.data.drawing } });
+    this._rebuildEditor();
+  },
+
+  // 反向：把某笔画的点序倒过来（播放时从另一端开始画；对称图形无视觉差异）。填色块禁用
+  onEditorStrokeReverse(e) {
+    const step = Number(e.currentTarget.dataset.step), pos = Number(e.currentTarget.dataset.pos);
+    const st = this.data.drawing.steps[step].strokes[pos];
+    if (!st || isPatternFillStroke(st)) return;
+    const pts = st.points;
+    if (!pts || pts.length < 2) return;
+    st.points = pts.map(function (p) { return p; }).reverse();
+    this.setData({ drawing: { ...this.data.drawing } });
+    this._rebuildEditor();
+    tt.showToast({ title: '已反向', icon: 'none' });
+  },
+
+  // 拆线：把某笔画在最大转折处（无转折则中点）切成两笔
+  onEditorStrokeSplit(e) {
+    const step = Number(e.currentTarget.dataset.step), pos = Number(e.currentTarget.dataset.pos);
+    const st = this.data.drawing.steps[step].strokes[pos];
+    if (!st || isPatternFillStroke(st)) return;
+    const pts = st.points;
+    if (!pts || pts.length < 3) { tt.showToast({ title: '笔画太短，无法拆分', icon: 'none' }); return; }
+    const mp = maxTurnPoint(pts);
+    const ratio = mp ? mp.ratio : 0.5;
+    const r = pointAtRatio(pts, ratio);
+    const p1 = pts.slice(0, r.si).concat([r.cut]);
+    const p2 = [r.cut].concat(pts.slice(r.si));
+    if (p1.length < 2 || p2.length < 2) { tt.showToast({ title: '无法拆分该笔画', icon: 'none' }); return; }
+    const mk = function (points) {
+      const o = { width: st.width, color: st.color, opacity: st.opacity, points: points };
+      if (st.hidden) o.hidden = true; // 拆分隐藏笔时，两段保持隐藏
+      return o;
+    };
+    const strokes = this.data.drawing.steps[step].strokes;
+    strokes.splice(pos, 1, mk(p1), mk(p2));
+    this.setData({ drawing: { ...this.data.drawing } });
+    this._rebuildEditor();
+    tt.showToast({ title: '已拆为 2 笔', icon: 'none' });
+  },
+
+  // 勾选/取消勾选某笔画（合并用）
+  onEditorStrokeToggleMerge(e) {
+    const step = Number(e.currentTarget.dataset.step), pos = Number(e.currentTarget.dataset.pos);
+    const cur = this.data.editor.steps[step].strokes[pos].mergeSel;
+    this.setData({ ['editor.steps[' + step + '].strokes[' + pos + '].mergeSel']: !cur });
+  },
+
+  // 隐藏/显示某笔画：直接给 stroke 打标记（移动/拆/并时标记随对象走）。
+  // 隐藏后 getStrokePlayLength 返回 0、drawStroke 跳过 → 播放/录制都自动不画不播。
+  onEditorStrokeToggleHidden(e) {
+    const step = Number(e.currentTarget.dataset.step), pos = Number(e.currentTarget.dataset.pos);
+    const st = this.data.drawing.steps[step].strokes[pos];
+    if (!st) return;
+    if (st.hidden) delete st.hidden; else st.hidden = true;
+    this.setData({ drawing: { ...this.data.drawing } });
+    this._rebuildEditor();
+    tt.showToast({ title: st.hidden ? '已隐藏' : '已显示', icon: 'none' });
+  },
+
+  // 合并：把当前步骤内勾选的笔画（按顺序）拼成一条
+  onEditorMerge(e) {
+    const step = Number(e.currentTarget.dataset.step);
+    const items = this.data.editor.steps[step].strokes;
+    const picked = [];
+    items.forEach(function (s, pos) { if (s.mergeSel) picked.push(pos); });
+    if (picked.length < 2) { tt.showToast({ title: '至少勾选 2 笔再合并', icon: 'none' }); return; }
+    const strokes = this.data.drawing.steps[step].strokes;
+    if (picked.some(function (pos) { return isPatternFillStroke(strokes[pos]); })) {
+      tt.showToast({ title: '含填色块，无法合并', icon: 'none' }); return;
+    }
+    const mergedPts = [];
+    picked.forEach(function (pos) {
+      const pts = strokes[pos].points;
+      if (!pts || !pts.length) return;
+      if (mergedPts.length > 0) {
+        const last = mergedPts[mergedPts.length - 1];
+        if (last[0] === pts[0][0] && last[1] === pts[0][1]) mergedPts.push(...pts.slice(1));
+        else mergedPts.push(...pts);
+      } else mergedPts.push(...pts);
+    });
+    if (mergedPts.length < 2) { tt.showToast({ title: '无法合并', icon: 'none' }); return; }
+    const first = strokes[picked[0]];
+    const merged = { width: first.width, color: first.color, opacity: first.opacity, points: mergedPts };
+    const pickedSet = {};
+    picked.forEach(function (pos) { pickedSet[pos] = true; });
+    const newStrokes = [];
+    let placed = false;
+    for (let i = 0; i < strokes.length; i++) {
+      if (pickedSet[i]) { if (!placed) { newStrokes.push(merged); placed = true; } }
+      else newStrokes.push(strokes[i]);
+    }
+    this.data.drawing.steps[step].strokes = newStrokes;
+    this.setData({ drawing: { ...this.data.drawing } });
+    this._rebuildEditor();
+    tt.showToast({ title: '已合并', icon: 'none' });
+  },
+
+  // 关闭排序弹窗：按新顺序重播（抖音端 drawOutlineLayer 每帧直绘无缓存，直接复用 replayFromStart）
+  onSortPanelClose() {
+    this.setData({ showSortPanel: false });
+    if (!this.data.drawing || !this.canvasesReady) return;
+    if (this._recording || this._recordStarting) return;
+    this.replayFromStart();
+  },
+
+  /* ==================== 手势倍速：上拉加倍速 / 下拉减倍速 ====================
+     抖音端原"页面下拉重播"与"下拉"手势冲突，改为自定义 touch 手势调倍速（同微信端）。 */
+  onTouchStart(e) {
+    const t = e.touches[0];
+    if (!t) return;
+    this._touchStartX = t.clientX;
+    this._touchStartY = t.clientY;
+    this._swipeHandled = false;
+  },
+
+  onTouchEnd(e) {
+    if (this._recording || this._recordStarting) return;
+    const sX = this._touchStartX;
+    const sY = this._touchStartY;
+    const t = (e.changedTouches && e.changedTouches[0]) || null;
+    if (sX == null || sY == null || !t) return;
+    const dy = t.clientY - sY;
+    const dx = t.clientX - sX;
+    const THRESHOLD = 60; // 触发阈值(px)，小于此距离视为点按，不误调倍速
+    if (Math.abs(dy) < THRESHOLD || Math.abs(dy) <= Math.abs(dx) * 1.2) return;
+    this._swipeHandled = true; // 抑制随后的 tap，避免误触播放/停止
+    if (dy > 0) this.changeSpeedByStep(-1); // 下拉 → 减
+    else this.changeSpeedByStep(1);         // 上拉 → 加
+  },
+
+  // 倍速按档位循环增减：dir=1 上调、dir=-1 下调；到边界回绕
+  changeSpeedByStep(dir) {
+    const speeds = this.SPEEDS;
+    const len = speeds.length;
+    const idx = speeds.indexOf(this.data.speed);
+    const nextIdx = ((idx === -1 ? 0 : idx) + dir + len) % len;
+    const next = speeds[nextIdx];
+    this.setData({ speed: next });
+    tt.showToast({ title: next + 'x', icon: 'none', duration: 800 });
     if (this.data.playing) {
       if (this.playTimer) { clearInterval(this.playTimer); this.playTimer = null; }
       if (this._phase === 'user') this.startUserPlayback(false);
@@ -503,6 +850,7 @@ Page({
   },
 
   drawStroke(ctx, stroke, progress, color, isCurrent, userScale) {
+    if (stroke.hidden) return; // 隐藏笔画不绘制（播放/录制共用此入口）
     const points = stroke.points;
     const path = getStrokePath(ctx, stroke);
     if (points.length < 2 && !path) return;
@@ -927,18 +1275,8 @@ Page({
     });
   },
 
-  // 页面下拉 = 重新播放（从头开始：图案 + 用户作品）。录制/发布走右下角悬浮按钮。
-  onPullDownRefresh() {
-    tt.stopPullDownRefresh();
-    // 录制中：重播会和录制抢场景画布，忽略（取消请点右下角按钮）
-    if (this._recording || this._recordStarting) return;
-    if (!this.data.drawing || !this.canvasesReady) {
-      return;
-    }
-    this.replayFromStart();
-  },
-
-  // 从头重新播放（下拉触发）。复位播放与用户回放状态，清掉进行中的定时器再开播。
+  // 从头重新播放。复位播放与用户回放状态，清掉进行中的定时器再开播。
+  // （原"页面下拉重播"已移除：下拉手势改用于减倍速，见 onTouchEnd / changeSpeedByStep）
   replayFromStart() {
     if (this.playTimer) {
       clearInterval(this.playTimer);
@@ -1698,6 +2036,7 @@ Page({
   onCanvasTap() {
     // 录制中点画布：不响应（播放与录制共用一张场景画布，避免互踩）；取消走右下角按钮
     if (this._recording || this._recordStarting) return;
+    if (this._swipeHandled) { this._swipeHandled = false; return; } // 刚是滑动调倍速，忽略这次 tap
     if (this._tapTimer) {
       // 双击：取消单击逻辑，切换轮廓显隐
       clearTimeout(this._tapTimer);
