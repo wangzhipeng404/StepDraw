@@ -763,7 +763,7 @@ Page({
     }
   },
 
-  // 页面垂直滑动调倍速：下拉(手指下移)加倍速、上拉(手指上移)减倍速。
+  // 页面垂直滑动调倍速：下拉(手指下移)减倍速、上拉(手指上移)加倍速。
   // 用 touch 判定（原生 enablePullDownRefresh 做不了上拉，故改自定义手势）。
   onTouchStart(e) {
     const t = e.touches[0];
@@ -784,8 +784,8 @@ Page({
     const THRESHOLD = 60; // 触发阈值(px)，小于此距离视为点按，不误调倍速
     if (Math.abs(dy) < THRESHOLD || Math.abs(dy) <= Math.abs(dx) * 1.2) return;
     this._swipeHandled = true; // 抑制随后的 tap，避免误触播放/停止
-    if (dy > 0) this.changeSpeedByStep(1); // 下拉 → 加
-    else this.changeSpeedByStep(-1);       // 上拉 → 减
+    if (dy > 0) this.changeSpeedByStep(-1); // 下拉 → 减
+    else this.changeSpeedByStep(1);         // 上拉 → 加
   },
 
   onTogglePlayFills() {
