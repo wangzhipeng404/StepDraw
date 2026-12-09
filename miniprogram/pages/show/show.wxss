@@ -132,6 +132,34 @@
   background: #f1e6ff;
 }
 
+/* ========== 左下角字幕开关悬浮按钮（填色开关右侧）：录制时画布底部中间显示步骤文字 ========== */
+.tip-fab {
+  position: fixed;
+  left: calc(32rpx + 96rpx + 16rpx + 72rpx + 16rpx); /* 倍速96 + 间距16 + 填色72 + 间距16 */
+  bottom: calc(48rpx + env(safe-area-inset-bottom));
+  width: 72rpx;
+  height: 72rpx;
+  border-radius: 36rpx;
+  background: #fff;
+  box-shadow: 0 8rpx 24rpx rgba(0, 0, 0, 0.18);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+  box-sizing: border-box;
+}
+
+.tip-fab-text {
+  font-size: 34rpx;
+  font-weight: 700;
+  color: #111;
+}
+
+/* 开启态：与填色开关一致的高亮底 */
+.tip-fab.active {
+  background: #f1e6ff;
+}
+
 /* ========== 右下角录制悬浮按钮（长按画布后显示） ========== */
 .record-fab {
   position: fixed;

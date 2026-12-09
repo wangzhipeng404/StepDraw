@@ -50,6 +50,7 @@ Page({
     canvasH: 0,
     showOutline: false,
     playFills: true,
+    recShowTip: true,
     hasUserStrokes: false,
     phaseText: '',
     showRecordBtn: false,
@@ -705,6 +706,11 @@ Page({
     }
   },
 
+  // 字幕开关：录制时是否在画布底部中间显示步骤文字（左下角，填色开关右侧）
+  onToggleRecShowTip() {
+    this.setData({ recShowTip: !this.data.recShowTip });
+  },
+
   onCanvasLongPress() {
     if (this._recording || this._recordStarting) { this._stopRecording(true); return; }
     this.setData({ showRecordBtn: true });
@@ -840,6 +846,63 @@ Page({
     gl.finish();
   },
 
+  // 当前录制帧对应的字幕文字（步骤文字，用户回放阶段显示"你的作品"）
+  _recTipText(sim) {
+    const drawing = this.data.drawing;
+    if (!drawing || !drawing.steps || !drawing.steps.length) return '';
+    if (sim.phase === 'user' || sim.phase === 'done') return '你的作品';
+    if (sim.phase === 'pattern') {
+      if (sim.step > sim.endStep) return '';
+      const st = drawing.steps[sim.step];
+      return (st && st.tip) ? String(st.tip) : '';
+    }
+    return '';
+  },
+
+  // 字幕：画布底部中间，白底圆角胶囊 + 居中文字，长文本自动缩小字号换行（最多两行）
+  _drawRecordTip(ctx, text, w, h) {
+    if (!text) return;
+    const size = Math.round(w / 16);
+    ctx.save();
+    ctx.font = '500 ' + size + 'px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const maxW = w * 0.82;
+    let lines = [text];
+    if (ctx.measureText(text).width > maxW) {
+      const mid = Math.ceil(text.length / 2);
+      const l1 = text.slice(0, mid);
+      const l2 = text.slice(mid);
+      const shrink = Math.max(0.6, maxW / Math.max(ctx.measureText(l1).width, ctx.measureText(l2).width));
+      ctx.font = '500 ' + Math.round(size * shrink) + 'px sans-serif';
+      lines = [l1, l2];
+    }
+    const lineH = size * 1.4;
+    const boxW = Math.min(maxW, Math.max(
+      ctx.measureText(lines[0]).width,
+      ctx.measureText(lines[1] || '').width
+    ) + size * 1.6);
+    const boxH = lineH * lines.length + size * 0.6;
+    const boxX = (w - boxW) / 2;
+    const boxY = h - boxH - size * 0.8;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    const r = boxH / 2;
+    ctx.beginPath();
+    ctx.moveTo(boxX + r, boxY);
+    ctx.arcTo(boxX + boxW, boxY, boxX + boxW, boxY + boxH, r);
+    ctx.arcTo(boxX + boxW, boxY + boxH, boxX, boxY + boxH, r);
+    ctx.arcTo(boxX, boxY + boxH, boxX, boxY, r);
+    ctx.arcTo(boxX, boxY, boxX + boxW, boxY, r);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#333';
+    const midY = boxY + boxH / 2;
+    for (let i = 0; i < lines.length; i++) {
+      ctx.fillText(lines[i], w / 2, midY + (i - (lines.length - 1) / 2) * lineH);
+    }
+    ctx.restore();
+  },
+
   _renderRecordFrame(sim) {
     const m = this._recordMirror;
     if (!m || !m.sceneCtx || !this.data.drawing) return;
@@ -887,6 +950,8 @@ Page({
         this.drawUserStroke(ctx, cur.stroke, sim.uProgress);
       }
     }
+    // 步骤字幕：底部中间（左下角"文"开关控制，录制中切换实时生效）
+    if (this.data.recShowTip) this._drawRecordTip(ctx, this._recTipText(sim), w, h);
     this._blitSceneToGL();
   },
 

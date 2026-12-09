@@ -36,6 +36,10 @@
   <view class="fill-fab {{playFills ? 'active' : ''}}" bindtap="onTogglePlayFills" hover-class="speed-fab-hover">
     <image class="fill-fab-icon" src="{{playFills ? '/images/bucket_active.png' : '/images/bucket.png'}}" mode="aspectFit" />
   </view>
+  <!-- 字幕开关：录制时是否在画布底部中间显示步骤文字（在填色开关右侧，"文"高亮=显示） -->
+  <view class="tip-fab {{recShowTip ? 'active' : ''}}" bindtap="onToggleRecShowTip" hover-class="speed-fab-hover">
+    <text class="tip-fab-text">文</text>
+  </view>
 
   <!-- 右下角录制悬浮按钮：长按画布后显示（不再长按直接录制），点它确认后才开始录制；
        录制中变红 + 显示停止方块，再点一次取消 -->
