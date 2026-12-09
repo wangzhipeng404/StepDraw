@@ -416,6 +416,32 @@
   color: #ff7a1a;
 }
 
+.sort-ibtn.rev {
+  background: #e8f5e9;
+  color: #2e7d32;
+}
+
+.sort-ibtn.hide {
+  background: #f0f0f0;
+  color: #666;
+}
+
+.sort-ibtn.hide.active {
+  background: #d8d8d8;
+  color: #333;
+}
+
+/* 隐藏笔画的淡化效果（缩略图 + 序号） */
+.sort-thumb-sm.dim {
+  opacity: 0.35;
+  filter: grayscale(1);
+}
+
+.sort-stroke-no.dim {
+  color: #bbb;
+  text-decoration: line-through;
+}
+
 /* ---- 笔画子列表 ---- */
 .sort-strokes {
   padding: 4rpx 0 16rpx 40rpx;
@@ -428,10 +454,34 @@
   padding: 14rpx 8rpx;
 }
 
+/* 勾选框：自定义 view（原生 checkbox 在 wx:for 嵌套下 dataset 取值不稳），选中态实心 */
 .sort-stroke-cb {
-  transform: scale(0.7);
+  width: 40rpx;
+  height: 40rpx;
   margin-right: 12rpx;
+  border: 2rpx solid #ccc;
+  border-radius: 8rpx;
   flex-shrink: 0;
+  box-sizing: border-box;
+  position: relative;
+}
+
+.sort-stroke-cb.checked {
+  background: #ff7875;
+  border-color: #ff7875;
+}
+
+.sort-stroke-cb.checked::after {
+  content: '';
+  position: absolute;
+  left: 12rpx;
+  top: 6rpx;
+  width: 8rpx;
+  height: 16rpx;
+  border: 3rpx solid #fff;
+  border-top: none;
+  border-left: none;
+  transform: rotate(45deg);
 }
 
 .sort-stroke-no {

@@ -80,13 +80,15 @@
             <view class="sort-strokes" wx:if="{{editor.expanded[si]}}">
               <block wx:for="{{step.strokes}}" wx:key="idx" wx:for-item="stk" wx:for-index="pi">
                 <view class="sort-stroke-row">
-                  <checkbox class="sort-stroke-cb" checked="{{stk.mergeSel}}" data-step="{{si}}" data-pos="{{pi}}" bindchange="onEditorStrokeToggleMerge" />
-                  <image wx:if="{{stk.thumb}}" class="sort-thumb-sm" src="{{stk.thumb}}" mode="aspectFit" />
-                  <text class="sort-stroke-no">{{pi + 1}}</text>
+                  <view class="sort-stroke-cb {{stk.mergeSel ? 'checked' : ''}}" data-step="{{si}}" data-pos="{{pi}}" catchtap="onEditorStrokeToggleMerge"></view>
+                  <image wx:if="{{stk.thumb}}" class="sort-thumb-sm {{stk.hidden ? 'dim' : ''}}" src="{{stk.thumb}}" mode="aspectFit" />
+                  <text class="sort-stroke-no {{stk.hidden ? 'dim' : ''}}">{{pi + 1}}</text>
                   <view class="sort-stroke-ops">
                     <view class="sort-ibtn {{pi === 0 ? 'disabled' : ''}}" data-step="{{si}}" data-pos="{{pi}}" data-dir="{{-1}}" catchtap="onEditorStrokeMove">↑</view>
                     <view class="sort-ibtn {{pi === step.strokes.length - 1 ? 'disabled' : ''}}" data-step="{{si}}" data-pos="{{pi}}" data-dir="{{1}}" catchtap="onEditorStrokeMove">↓</view>
+                    <view class="sort-ibtn rev" data-step="{{si}}" data-pos="{{pi}}" catchtap="onEditorStrokeReverse">反</view>
                     <view class="sort-ibtn split" data-step="{{si}}" data-pos="{{pi}}" catchtap="onEditorStrokeSplit">拆</view>
+                    <view class="sort-ibtn hide {{stk.hidden ? 'active' : ''}}" data-step="{{si}}" data-pos="{{pi}}" catchtap="onEditorStrokeToggleHidden">{{stk.hidden ? '显' : '隐'}}</view>
                   </view>
                 </view>
               </block>

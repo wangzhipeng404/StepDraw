@@ -24,6 +24,7 @@ function isPatternFillStroke(stroke) {
 
 function getStrokePlayLength(stroke) {
   if (isPatternFillStroke(stroke)) return 0;
+  if (stroke.hidden) return 0; // 隐藏笔画不占播放时间
   if (typeof stroke.length === 'number' && stroke.length > 0) return stroke.length;
   return getStrokeLength(stroke);
 }
@@ -372,6 +373,7 @@ Page({
   },
 
   drawStroke(ctx, stroke, progress, color, isCurrent, userScale) {
+    if (stroke.hidden) return; // 隐藏笔画不绘制（播放/缓存/录制三处共用此入口）
     const points = stroke.points || [];
     let path = null;
     try { path = getStrokePath(ctx, stroke); } catch (e) { path = null; }
@@ -893,7 +895,8 @@ Page({
         const item = {
           idx: si,
           label: (st.tip ? String(st.tip) : '') || ('第 ' + (si + 1) + ' 笔'),
-          mergeSel: false
+          mergeSel: false,
+          hidden: !!st.hidden
         };
         if (expanded[idx]) item.thumb = this._renderStrokeThumb([st]);
         return item;
@@ -901,7 +904,7 @@ Page({
       return {
         idx: idx,
         tip: s.tip ? String(s.tip) : ('第 ' + (idx + 1) + ' 步'),
-        thumb: this._renderStrokeThumb(s.strokes || []),
+        thumb: this._renderStrokeThumb((s.strokes || []).filter(function (st) { return !st.hidden; })),
         strokes: strokes
       };
     }.bind(this));
@@ -951,6 +954,20 @@ Page({
     this._rebuildEditor();
   },
 
+  // 反向：把某笔画的点序倒过来（播放时从另一端开始画；对称图形无视觉差异）。填色块禁用
+  onEditorStrokeReverse(e) {
+    const step = Number(e.currentTarget.dataset.step), pos = Number(e.currentTarget.dataset.pos);
+    const st = this.data.drawing.steps[step].strokes[pos];
+    if (!st || isPatternFillStroke(st)) return;
+    const pts = st.points;
+    if (!pts || pts.length < 2) return;
+    const reversed = pts.map(function (p) { return p; }).reverse();
+    st.points = reversed;
+    this.setData({ drawing: { ...this.data.drawing } });
+    this._rebuildEditor();
+    wx.showToast({ title: '已反向', icon: 'none' });
+  },
+
   // 拆线：把某笔画在最大转折处（无转折则中点）切成两笔
   onEditorStrokeSplit(e) {
     const step = Number(e.currentTarget.dataset.step), pos = Number(e.currentTarget.dataset.pos);
@@ -964,7 +981,11 @@ Page({
     const p1 = pts.slice(0, r.si).concat([r.cut]);
     const p2 = [r.cut].concat(pts.slice(r.si));
     if (p1.length < 2 || p2.length < 2) { wx.showToast({ title: '无法拆分该笔画', icon: 'none' }); return; }
-    const mk = function (points) { return { width: st.width, color: st.color, opacity: st.opacity, points: points }; };
+    const mk = function (points) {
+      const o = { width: st.width, color: st.color, opacity: st.opacity, points: points };
+      if (st.hidden) o.hidden = true; // 拆分隐藏笔时，两段保持隐藏
+      return o;
+    };
     const strokes = this.data.drawing.steps[step].strokes;
     strokes.splice(pos, 1, mk(p1), mk(p2));
     this.setData({ drawing: { ...this.data.drawing } });
@@ -977,6 +998,18 @@ Page({
     const step = Number(e.currentTarget.dataset.step), pos = Number(e.currentTarget.dataset.pos);
     const cur = this.data.editor.steps[step].strokes[pos].mergeSel;
     this.setData({ ['editor.steps[' + step + '].strokes[' + pos + '].mergeSel']: !cur });
+  },
+
+  // 隐藏/显示某笔画：直接给 stroke 打标记（移动/拆/并时标记随对象走）。
+  // 隐藏后 getStrokePlayLength 返回 0、drawStroke 跳过 → 播放/缓存/录制都自动不画不播。
+  onEditorStrokeToggleHidden(e) {
+    const step = Number(e.currentTarget.dataset.step), pos = Number(e.currentTarget.dataset.pos);
+    const st = this.data.drawing.steps[step].strokes[pos];
+    if (!st) return;
+    if (st.hidden) delete st.hidden; else st.hidden = true;
+    this.setData({ drawing: { ...this.data.drawing } });
+    this._rebuildEditor();
+    wx.showToast({ title: st.hidden ? '已隐藏' : '已显示', icon: 'none' });
   },
 
   // 合并：把当前步骤内勾选的笔画（按顺序）拼成一条
