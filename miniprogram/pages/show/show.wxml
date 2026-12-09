@@ -69,6 +69,7 @@
           <view class="sort-step">
             <view class="sort-step-row">
               <text class="sort-step-no">{{si + 1}}</text>
+              <image wx:if="{{step.thumb}}" class="sort-thumb" src="{{step.thumb}}" mode="aspectFit" />
               <text class="sort-step-tip">{{step.tip}}</text>
               <view class="sort-step-ops">
                 <view class="sort-ibtn {{si === 0 ? 'disabled' : ''}}" data-step="{{si}}" data-dir="{{-1}}" catchtap="onEditorStepMove">↑</view>
@@ -80,6 +81,7 @@
               <block wx:for="{{step.strokes}}" wx:key="idx" wx:for-item="stk" wx:for-index="pi">
                 <view class="sort-stroke-row">
                   <checkbox class="sort-stroke-cb" checked="{{stk.mergeSel}}" data-step="{{si}}" data-pos="{{pi}}" bindchange="onEditorStrokeToggleMerge" />
+                  <image wx:if="{{stk.thumb}}" class="sort-thumb-sm" src="{{stk.thumb}}" mode="aspectFit" />
                   <text class="sort-stroke-no">{{pi + 1}}</text>
                   <view class="sort-stroke-ops">
                     <view class="sort-ibtn {{pi === 0 ? 'disabled' : ''}}" data-step="{{si}}" data-pos="{{pi}}" data-dir="{{-1}}" catchtap="onEditorStrokeMove">↑</view>

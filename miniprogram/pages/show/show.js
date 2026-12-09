@@ -824,23 +824,87 @@ Page({
     this._rebuildEditor();
   },
 
-  // 重建排序列表镜像（步骤 + 笔画），保留已展开的步骤，重置合并勾选
+  // 把若干笔画（viewBox 坐标）渲染成 THUMB×THUMB 的缩略图 dataURL：白底深灰线，
+  // 按整体包围盒居中适配，线宽固定（不随缩放），让用户能认出这一画长什么样。
+  _renderStrokeThumb(strokes) {
+    if (!wx.createOffscreenCanvas) return '';
+    const size = 64;
+    let canvas = this._thumbCanvas;
+    if (!canvas) {
+      try { canvas = wx.createOffscreenCanvas({ type: '2d', width: size, height: size }); }
+      catch (e) { return ''; }
+      if (!canvas) return '';
+      this._thumbCanvas = canvas;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return '';
+
+    // 包围盒
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, has = false;
+    for (let i = 0; i < strokes.length; i++) {
+      const pts = (strokes[i] && strokes[i].points) || [];
+      for (let j = 0; j < pts.length; j++) {
+        const x = pts[j][0], y = pts[j][1];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        has = true;
+      }
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, size, size);
+    if (!has) return canvas.toDataURL();
+
+    const w = maxX - minX, h = maxY - minY;
+    if (w <= 0 && h <= 0) { // 单点
+      ctx.fillStyle = '#333';
+      ctx.beginPath(); ctx.arc(size / 2, size / 2, 2, 0, Math.PI * 2); ctx.fill();
+      return canvas.toDataURL();
+    }
+    const pad = size * 0.16;
+    const scale = Math.min((size - pad * 2) / Math.max(w, 1), (size - pad * 2) / Math.max(h, 1));
+    const offX = pad + (size - pad * 2 - w * scale) / 2 - minX * scale;
+    const offY = pad + (size - pad * 2 - h * scale) / 2 - minY * scale;
+    const lw = Math.max(1.2, Math.min(3, size * 0.03));
+    ctx.strokeStyle = '#222';
+    ctx.lineWidth = lw;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (let i = 0; i < strokes.length; i++) {
+      const st = strokes[i];
+      const pts = (st && st.points) || [];
+      if (pts.length < 2) continue;
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0] * scale + offX, pts[0][1] * scale + offY);
+      for (let j = 1; j < pts.length; j++) ctx.lineTo(pts[j][0] * scale + offX, pts[j][1] * scale + offY);
+      ctx.stroke();
+    }
+    try { return canvas.toDataURL(); } catch (e) { return ''; }
+  },
+
+  // 重建排序列表镜像（步骤 + 笔画），保留已展开的步骤，重置合并勾选，重绘缩略图
   _rebuildEditor() {
     const prev = this.data.editor || {};
     const expanded = prev.expanded || {};
     const steps = (this.data.drawing.steps || []).map(function (s, idx) {
+      const strokes = (s.strokes || []).map(function (st, si) {
+        const item = {
+          idx: si,
+          label: (st.tip ? String(st.tip) : '') || ('第 ' + (si + 1) + ' 笔'),
+          mergeSel: false
+        };
+        if (expanded[idx]) item.thumb = this._renderStrokeThumb([st]);
+        return item;
+      }.bind(this));
       return {
         idx: idx,
         tip: s.tip ? String(s.tip) : ('第 ' + (idx + 1) + ' 步'),
-        strokes: (s.strokes || []).map(function (st, si) {
-          return {
-            idx: si,
-            label: (st.tip ? String(st.tip) : '') || ('第 ' + (si + 1) + ' 笔'),
-            mergeSel: false
-          };
-        })
+        thumb: this._renderStrokeThumb(s.strokes || []),
+        strokes: strokes
       };
-    });
+    }.bind(this));
     this.setData({ editor: { steps: steps, expanded: expanded } });
   },
 
@@ -857,12 +921,21 @@ Page({
     this._rebuildEditor();
   },
 
-  // 展开/收起某步骤的笔画列表
+  // 展开/收起某步骤的笔画列表（展开时渲染该步每笔的缩略图）
   onEditorStepToggle(e) {
     const idx = Number(e.currentTarget.dataset.step);
-    const expanded = this.data.editor.expanded;
+    const editor = this.data.editor;
+    const expanded = editor.expanded;
     expanded[idx] = !expanded[idx];
-    this.setData({ editor: { ...this.data.editor, expanded: expanded } });
+    const steps = editor.steps.slice();
+    if (expanded[idx]) {
+      const src = this.data.drawing.steps[idx].strokes;
+      const stItems = (steps[idx].strokes || []).map(function (item, si) {
+        return Object.assign({}, item, { thumb: this._renderStrokeThumb([src[si]]) });
+      }.bind(this));
+      steps[idx] = Object.assign({}, steps[idx], { strokes: stItems });
+    }
+    this.setData({ editor: { steps: steps, expanded: expanded } });
   },
 
   // 步骤内笔画上移/下移

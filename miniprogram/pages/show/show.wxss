@@ -357,6 +357,28 @@
   margin-right: 16rpx;
 }
 
+/* 步骤缩略图（笔迹预览） */
+.sort-thumb {
+  width: 72rpx;
+  height: 72rpx;
+  margin-right: 16rpx;
+  background: #fff;
+  border: 1rpx solid #e5e5e5;
+  border-radius: 8rpx;
+  flex-shrink: 0;
+}
+
+/* 笔画缩略图（笔迹预览，展开步骤后） */
+.sort-thumb-sm {
+  width: 56rpx;
+  height: 56rpx;
+  margin-right: 12rpx;
+  background: #fff;
+  border: 1rpx solid #e5e5e5;
+  border-radius: 6rpx;
+  flex-shrink: 0;
+}
+
 .sort-step-ops {
   display: flex;
   align-items: center;
