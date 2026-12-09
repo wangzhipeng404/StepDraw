@@ -27,18 +27,21 @@
     </view>
   </view>
 
-  <!-- 左下角：倍速 + 填色两个悬浮按钮（横向并排，倍速在左、填色开关在其右侧） -->
-  <view class="speed-fab" bindtap="onSpeedTap" hover-class="speed-fab-hover">
-    <text class="speed-fab-text">{{speed}}x</text>
-  </view>
-  <!-- 填色开关：控制是否播放填色步骤（涂色本数据里的封闭多边形）。默认关闭，
-       开启后播放/放映时会整块填色（桶图标高亮），关闭时填色步骤整步跳过。 -->
-  <view class="fill-fab {{playFills ? 'active' : ''}}" bindtap="onTogglePlayFills" hover-class="speed-fab-hover">
-    <image class="fill-fab-icon" src="{{playFills ? '/images/bucket_active.png' : '/images/bucket.png'}}" mode="aspectFit" />
-  </view>
-  <!-- 字幕开关：录制时是否在画布底部中间显示步骤文字（在填色开关右侧，"文"高亮=显示） -->
-  <view class="tip-fab {{recShowTip ? 'active' : ''}}" bindtap="onToggleRecShowTip" hover-class="speed-fab-hover">
-    <text class="tip-fab-text">文</text>
+  <!-- 左下角：倍速 + 填色 + 字幕 悬浮按钮（横向并排，flex 自动按各自宽度排列，倍速文字变宽时自动挤开后续按钮） -->
+  <view class="left-fab-row">
+    <!-- 倍速切换 -->
+    <view class="speed-fab" bindtap="onSpeedTap" hover-class="speed-fab-hover">
+      <text class="speed-fab-text">{{speed}}x</text>
+    </view>
+    <!-- 填色开关：控制是否播放填色步骤（涂色本数据里的封闭多边形）。默认关闭，
+         开启后播放/放映时会整块填色（桶图标高亮），关闭时填色步骤整步跳过。 -->
+    <view class="fill-fab {{playFills ? 'active' : ''}}" bindtap="onTogglePlayFills" hover-class="speed-fab-hover">
+      <image class="fill-fab-icon" src="{{playFills ? '/images/bucket_active.png' : '/images/bucket.png'}}" mode="aspectFit" />
+    </view>
+    <!-- 字幕开关：录制时是否在画布底部中间显示步骤文字（"A"高亮=显示） -->
+    <view class="tip-fab {{recShowTip ? 'active' : ''}}" bindtap="onToggleRecShowTip" hover-class="speed-fab-hover">
+      <text class="tip-fab-text">A</text>
+    </view>
   </view>
 
   <!-- 右下角录制悬浮按钮：长按画布后显示（不再长按直接录制），点它确认后才开始录制；

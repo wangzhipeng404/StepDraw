@@ -76,13 +76,21 @@
   font-weight: 500;
 }
 
-/* ========== 左下角倍速悬浮按钮 ========== */
-.speed-fab {
+/* ========== 左下角悬浮按钮行（倍速+填色+字幕，flex 横向排列，按钮变宽自动挤开后续） ========== */
+.left-fab-row {
   position: fixed;
   left: 32rpx;
   bottom: calc(48rpx + env(safe-area-inset-bottom));
-  min-width: 96rpx;
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+  z-index: 100;
+}
+
+/* ========== 左下角倍速悬浮按钮 ========== */
+.speed-fab {
   height: 72rpx;
+  min-width: 96rpx;
   padding: 0 24rpx;
   border-radius: 36rpx;
   background: #fff;
@@ -90,7 +98,6 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 100;
   box-sizing: border-box;
 }
 
@@ -105,11 +112,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* ========== 左下角填色开关悬浮按钮（在倍速按钮右侧，横向并排） ========== */
+/* ========== 左下角填色开关悬浮按钮（在倍速按钮右侧） ========== */
 .fill-fab {
-  position: fixed;
-  left: calc(32rpx + 96rpx + 16rpx); /* 倍速按钮(宽96rpx, left 32rpx) + 16rpx 间距 */
-  bottom: calc(48rpx + env(safe-area-inset-bottom));
   width: 72rpx;
   height: 72rpx;
   border-radius: 36rpx;
@@ -118,7 +122,6 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 100;
   box-sizing: border-box;
 }
 
@@ -134,9 +137,6 @@
 
 /* ========== 左下角字幕开关悬浮按钮（填色开关右侧）：录制时画布底部中间显示步骤文字 ========== */
 .tip-fab {
-  position: fixed;
-  left: calc(32rpx + 96rpx + 16rpx + 72rpx + 16rpx); /* 倍速96 + 间距16 + 填色72 + 间距16 */
-  bottom: calc(48rpx + env(safe-area-inset-bottom));
   width: 72rpx;
   height: 72rpx;
   border-radius: 36rpx;
@@ -145,7 +145,6 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 100;
   box-sizing: border-box;
 }
 
