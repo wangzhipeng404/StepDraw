@@ -17,7 +17,6 @@
             id="outlineCanvas"
             class="drawing-canvas"
             bindtap="onCanvasTap"
-            bindlongpress="onCanvasLongPress"
           ></canvas>
         </view>
         <!-- 步骤提示固定在左下角（纯展示，无交互），抬到倍速按钮上方；放映回放阶段显示"你的作品" -->
@@ -40,8 +39,8 @@
     </view>
   </view>
 
-  <!-- 右下角排序悬浮按钮：长按画布后显示，位于录制按钮上方；点它弹出步骤/笔画排序弹窗 -->
-  <view tt:if="{{showSortBtn}}" class="sort-fab" bindtap="onSortBtnTap">
+  <!-- 右下角排序悬浮按钮：常驻显示，位于录制按钮上方；点它弹出步骤/笔画排序弹窗 -->
+  <view class="sort-fab" bindtap="onSortBtnTap">
     <text class="sort-fab-text">序</text>
   </view>
 

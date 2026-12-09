@@ -154,8 +154,7 @@ Page({
     phaseText: '',
     // 是否正在录制（右下角悬浮按钮的录制态：显示红点，点击可取消）
     recording: false,
-    // 排序编辑：长按画布唤出"序"按钮 + 底部排序弹窗（步骤/笔画排序、拆/并/反/隐、缩略图）
-    showSortBtn: false,
+    // 排序编辑：右下角常驻"序"按钮 + 底部排序弹窗（步骤/笔画排序、拆/并/反/隐、缩略图）
     showSortPanel: false,
     editor: null
   },
@@ -343,15 +342,8 @@ Page({
     }
   },
 
-  // 长按画布：唤出排序按钮（抖音端录制按钮是常驻原生发布按钮，无需长按唤出，
-  // 故长按只负责显示"序"按钮）
-  onCanvasLongPress() {
-    if (this._recording || this._recordStarting) return;
-    this.setData({ showSortBtn: true });
-  },
-
   /* ==================== 步骤/笔画排序编辑（移植自微信 show 页，无框选） ====================
-     交互：长按画布后在录制按钮上方浮现"序"按钮，点开底部弹窗编辑。
+     交互：右下角常驻"序"按钮，点开底部弹窗编辑。
      实现：直接 mutate this.data.drawing.steps（播放/录制都从它现算），每步操作后重建
      列表镜像 editor，关闭时复用 replayFromStart 按新顺序重播。仅当前页生效。 */
 
