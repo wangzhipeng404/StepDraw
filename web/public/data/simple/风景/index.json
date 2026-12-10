@@ -1,1 +1,125 @@
-{"category":"simple/风景","name":"风景","viewBox":[0,0,512,512],"count":16,"items":[{"id":"乡下","name":"乡下","thumbnail":"simple/风景/乡下.png","difficulty":1,"stepCount":5},{"id":"云","name":"云","thumbnail":"simple/风景/云.png","difficulty":1,"stepCount":3},{"id":"太阳","name":"太阳","thumbnail":"simple/风景/太阳.png","difficulty":1,"stepCount":4},{"id":"山1","name":"山1","thumbnail":"simple/风景/山1.png","difficulty":1,"stepCount":4},{"id":"山2","name":"山2","thumbnail":"simple/风景/山2.png","difficulty":1,"stepCount":4},{"id":"彩虹","name":"彩虹","thumbnail":"simple/风景/彩虹.png","difficulty":1,"stepCount":5},{"id":"星球","name":"星球","thumbnail":"simple/风景/星球.png","difficulty":1,"stepCount":4},{"id":"月亮","name":"月亮","thumbnail":"simple/风景/月亮.png","difficulty":1,"stepCount":5},{"id":"树林","name":"树林","thumbnail":"simple/风景/树林.png","difficulty":1,"stepCount":4},{"id":"沙漠","name":"沙漠","thumbnail":"simple/风景/沙漠.png","difficulty":1,"stepCount":4},{"id":"河流","name":"河流","thumbnail":"simple/风景/河流.png","difficulty":1,"stepCount":3},{"id":"海边","name":"海边","thumbnail":"simple/风景/海边.png","difficulty":1,"stepCount":3},{"id":"火","name":"火","thumbnail":"simple/风景/火.png","difficulty":1,"stepCount":3},{"id":"石头","name":"石头","thumbnail":"simple/风景/石头.png","difficulty":1,"stepCount":3},{"id":"街道","name":"街道","thumbnail":"simple/风景/街道.png","difficulty":1,"stepCount":4},{"id":"雷电","name":"雷电","thumbnail":"simple/风景/雷电.png","difficulty":1,"stepCount":5}],"emoji":"🌄"}
+{
+  "category": "风景",
+  "name": "风景",
+  "viewBox": [
+    0,
+    0,
+    512,
+    512
+  ],
+  "count": 16,
+  "items": [
+    {
+      "id": "乡下",
+      "name": "乡下",
+      "thumbnail": "simple/风景/乡下.png",
+      "difficulty": 1,
+      "stepCount": 5
+    },
+    {
+      "id": "云",
+      "name": "云",
+      "thumbnail": "simple/风景/云.png",
+      "difficulty": 1,
+      "stepCount": 3
+    },
+    {
+      "id": "山1",
+      "name": "山1",
+      "thumbnail": "simple/风景/山1.png",
+      "difficulty": 1,
+      "stepCount": 4
+    },
+    {
+      "id": "山2",
+      "name": "山2",
+      "thumbnail": "simple/风景/山2.png",
+      "difficulty": 1,
+      "stepCount": 4
+    },
+    {
+      "id": "太阳",
+      "name": "太阳",
+      "thumbnail": "simple/风景/太阳.png",
+      "difficulty": 1,
+      "stepCount": 4
+    },
+    {
+      "id": "彩虹",
+      "name": "彩虹",
+      "thumbnail": "simple/风景/彩虹.png",
+      "difficulty": 1,
+      "stepCount": 5
+    },
+    {
+      "id": "沙漠",
+      "name": "沙漠",
+      "thumbnail": "simple/风景/沙漠.png",
+      "difficulty": 1,
+      "stepCount": 4
+    },
+    {
+      "id": "星球",
+      "name": "星球",
+      "thumbnail": "simple/风景/星球.png",
+      "difficulty": 1,
+      "stepCount": 4
+    },
+    {
+      "id": "月亮",
+      "name": "月亮",
+      "thumbnail": "simple/风景/月亮.png",
+      "difficulty": 1,
+      "stepCount": 6
+    },
+    {
+      "id": "树林",
+      "name": "树林",
+      "thumbnail": "simple/风景/树林.png",
+      "difficulty": 1,
+      "stepCount": 4
+    },
+    {
+      "id": "河流",
+      "name": "河流",
+      "thumbnail": "simple/风景/河流.png",
+      "difficulty": 1,
+      "stepCount": 3
+    },
+    {
+      "id": "石头",
+      "name": "石头",
+      "thumbnail": "simple/风景/石头.png",
+      "difficulty": 1,
+      "stepCount": 3
+    },
+    {
+      "id": "火",
+      "name": "火",
+      "thumbnail": "simple/风景/火.png",
+      "difficulty": 1,
+      "stepCount": 3
+    },
+    {
+      "id": "海边",
+      "name": "海边",
+      "thumbnail": "simple/风景/海边.png",
+      "difficulty": 1,
+      "stepCount": 3
+    },
+    {
+      "id": "雷电",
+      "name": "雷电",
+      "thumbnail": "simple/风景/雷电.png",
+      "difficulty": 1,
+      "stepCount": 5
+    },
+    {
+      "id": "街道",
+      "name": "街道",
+      "thumbnail": "simple/风景/街道.png",
+      "difficulty": 1,
+      "stepCount": 4
+    }
+  ]
+}

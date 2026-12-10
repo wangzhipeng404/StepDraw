@@ -1,1 +1,132 @@
-{"category":"simple/建筑","name":"建筑","viewBox":[0,0,512,512],"count":17,"items":[{"id":"中国古代建筑1","name":"中国古代建筑1","thumbnail":"simple/建筑/中国古代建筑1.png","difficulty":1,"stepCount":4},{"id":"中国古代建筑2","name":"中国古代建筑2","thumbnail":"simple/建筑/中国古代建筑2.png","difficulty":1,"stepCount":5},{"id":"别墅","name":"别墅","thumbnail":"simple/建筑/别墅.png","difficulty":1,"stepCount":5},{"id":"医院","name":"医院","thumbnail":"simple/建筑/医院.png","difficulty":1,"stepCount":4},{"id":"卡通房子","name":"卡通房子","thumbnail":"simple/建筑/卡通房子.png","difficulty":1,"stepCount":4},{"id":"吊桥","name":"吊桥","thumbnail":"simple/建筑/吊桥.png","difficulty":1,"stepCount":5},{"id":"城堡","name":"城堡","thumbnail":"simple/建筑/城堡.png","difficulty":1,"stepCount":4},{"id":"塔","name":"塔","thumbnail":"simple/建筑/塔.png","difficulty":1,"stepCount":4},{"id":"大厦","name":"大厦","thumbnail":"simple/建筑/大厦.png","difficulty":1,"stepCount":4},{"id":"学校","name":"学校","thumbnail":"simple/建筑/学校.png","difficulty":1,"stepCount":4},{"id":"寺庙","name":"寺庙","thumbnail":"simple/建筑/寺庙.png","difficulty":1,"stepCount":4},{"id":"拱桥","name":"拱桥","thumbnail":"simple/建筑/拱桥.png","difficulty":1,"stepCount":5},{"id":"教堂","name":"教堂","thumbnail":"simple/建筑/教堂.png","difficulty":1,"stepCount":5},{"id":"木屋","name":"木屋","thumbnail":"simple/建筑/木屋.png","difficulty":1,"stepCount":6},{"id":"水车","name":"水车","thumbnail":"simple/建筑/水车.png","difficulty":1,"stepCount":5},{"id":"茅草屋","name":"茅草屋","thumbnail":"simple/建筑/茅草屋.png","difficulty":1,"stepCount":3},{"id":"风车","name":"风车","thumbnail":"simple/建筑/风车.png","difficulty":1,"stepCount":4}],"emoji":"🏫"}
+{
+  "category": "建筑",
+  "name": "建筑",
+  "viewBox": [
+    0,
+    0,
+    512,
+    512
+  ],
+  "count": 17,
+  "items": [
+    {
+      "id": "中国古代建筑1",
+      "name": "中国古代建筑1",
+      "thumbnail": "simple/建筑/中国古代建筑1.png",
+      "difficulty": 1,
+      "stepCount": 4
+    },
+    {
+      "id": "中国古代建筑2",
+      "name": "中国古代建筑2",
+      "thumbnail": "simple/建筑/中国古代建筑2.png",
+      "difficulty": 1,
+      "stepCount": 5
+    },
+    {
+      "id": "卡通房子",
+      "name": "卡通房子",
+      "thumbnail": "simple/建筑/卡通房子.png",
+      "difficulty": 1,
+      "stepCount": 4
+    },
+    {
+      "id": "别墅",
+      "name": "别墅",
+      "thumbnail": "simple/建筑/别墅.png",
+      "difficulty": 1,
+      "stepCount": 5
+    },
+    {
+      "id": "吊桥",
+      "name": "吊桥",
+      "thumbnail": "simple/建筑/吊桥.png",
+      "difficulty": 1,
+      "stepCount": 5
+    },
+    {
+      "id": "医院",
+      "name": "医院",
+      "thumbnail": "simple/建筑/医院.png",
+      "difficulty": 1,
+      "stepCount": 4
+    },
+    {
+      "id": "城堡",
+      "name": "城堡",
+      "thumbnail": "simple/建筑/城堡.png",
+      "difficulty": 1,
+      "stepCount": 4
+    },
+    {
+      "id": "塔",
+      "name": "塔",
+      "thumbnail": "simple/建筑/塔.png",
+      "difficulty": 1,
+      "stepCount": 4
+    },
+    {
+      "id": "学校",
+      "name": "学校",
+      "thumbnail": "simple/建筑/学校.png",
+      "difficulty": 1,
+      "stepCount": 4
+    },
+    {
+      "id": "大厦",
+      "name": "大厦",
+      "thumbnail": "simple/建筑/大厦.png",
+      "difficulty": 1,
+      "stepCount": 4
+    },
+    {
+      "id": "教堂",
+      "name": "教堂",
+      "thumbnail": "simple/建筑/教堂.png",
+      "difficulty": 1,
+      "stepCount": 5
+    },
+    {
+      "id": "寺庙",
+      "name": "寺庙",
+      "thumbnail": "simple/建筑/寺庙.png",
+      "difficulty": 1,
+      "stepCount": 4
+    },
+    {
+      "id": "拱桥",
+      "name": "拱桥",
+      "thumbnail": "simple/建筑/拱桥.png",
+      "difficulty": 1,
+      "stepCount": 5
+    },
+    {
+      "id": "茅草屋",
+      "name": "茅草屋",
+      "thumbnail": "simple/建筑/茅草屋.png",
+      "difficulty": 1,
+      "stepCount": 3
+    },
+    {
+      "id": "木屋",
+      "name": "木屋",
+      "thumbnail": "simple/建筑/木屋.png",
+      "difficulty": 1,
+      "stepCount": 6
+    },
+    {
+      "id": "水车",
+      "name": "水车",
+      "thumbnail": "simple/建筑/水车.png",
+      "difficulty": 1,
+      "stepCount": 5
+    },
+    {
+      "id": "风车",
+      "name": "风车",
+      "thumbnail": "simple/建筑/风车.png",
+      "difficulty": 1,
+      "stepCount": 4
+    }
+  ]
+}
