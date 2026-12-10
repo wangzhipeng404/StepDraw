@@ -139,6 +139,30 @@
   background: #f1e6ff;
 }
 
+/* ========== 左下角字幕开关悬浮按钮（填色开关右侧）：录制时视频底部中间烧入步骤文字 ========== */
+.tip-fab {
+  width: 72rpx;
+  height: 72rpx;
+  border-radius: 36rpx;
+  background: #fff;
+  box-shadow: 0 8rpx 24rpx rgba(0, 0, 0, 0.18);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+}
+
+.tip-fab-text {
+  font-size: 34rpx;
+  font-weight: 700;
+  color: #111;
+}
+
+/* 开启态：与填色开关一致的高亮底 */
+.tip-fab.active {
+  background: #f1e6ff;
+}
+
 /* ========== 右下角录制/发布悬浮按钮（open-type="uploadDouyinVideo"） ========== */
 /* <button> 默认样式撑满宽度、自带边距/边框/::after，这里全部重置为圆形悬浮 */
 .record-fab {

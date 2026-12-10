@@ -94,26 +94,6 @@ function lineTotalLength(steps) {
   return t;
 }
 
-// 把各步骤的 tip 生成抖音发布器的文字贴纸（stickersConfig.text，TextSticker[]）。
-// 文字贴纸没有时间轴，所有 tip 会作为若干条可编辑文字一起进发布器（用户可拖动/删除）。
-// 为避免全堆在中心点互相遮挡，按条数在中央竖向区间（y≈0.15~0.85）均布；不加"第N步"
-// 序号、不设数量上限。空 tip 跳过；一条时居中。
-function buildTipStickers(steps) {
-  const tips = [];
-  for (let i = 0; i < steps.length; i++) {
-    const tip = steps[i] && steps[i].tip;
-    if (typeof tip === 'string' && tip.trim()) tips.push(tip.trim());
-  }
-  const n = tips.length;
-  if (n === 0) return [];
-  const out = [];
-  for (let i = 0; i < n; i++) {
-    const y = n === 1 ? 0.5 : 0.15 + 0.7 * (i / (n - 1));
-    out.push({ text: tips[i], x: 0.5, y: Math.round(y * 100) / 100, fontSize: 24, color: '#ffffff' });
-  }
-  return out;
-}
-
 // 折线累计弧长数组（polylineCumLens）：lens[i] = 前 i 段总长，lens[0]=0
 function polylineCumLens(pts) {
   const lens = [0];
@@ -292,6 +272,9 @@ Page({
     // 是否播放填色步骤（涂色本数据里 width:0 的封闭多边形）。默认开启：
     // 开启时按多边形整块填色；关闭时填色步骤整步跳过（不占时长、不出现）。
     playFills: true,
+    // 录制时是否在视频底部中间烧入步骤字幕（当前步骤 tip；用户回放阶段显示"你的作品"）。
+    // 默认开启。只影响录制烧帧，不影响页面可见播放的 tip 覆盖层。录制中可实时切换。
+    recShowTip: true,
     // 用户是否画过（放映回放模式下决定是否在图案播完后接用户内容回放）
     hasUserStrokes: false,
     // 用户内容回放阶段的提示文案（非空时覆盖右下角步骤提示）
@@ -484,6 +467,12 @@ Page({
       if (this._phase === 'user') this.startUserPlayback(false);
       else this.startPlay();
     }
+  },
+
+  // 字幕开关：录制时是否在视频底部中间烧入步骤文字（左下角"A"按钮）。
+  // 不做录制拦截——录制中每帧读 this.data.recShowTip，切换即时生效（同微信端）。
+  onToggleRecShowTip() {
+    this.setData({ recShowTip: !this.data.recShowTip });
   },
 
   /* ==================== 步骤/笔画排序编辑（移植自微信 show 页，无框选） ====================
@@ -1361,8 +1350,9 @@ Page({
   },
 
   // ========== 录制发布：右下角悬浮按钮（open-type="uploadDouyinVideo"） ==========
-  // 抖音发布必须走该 open-type：点击触发本钩子，钩子内 await 录完（离屏自包含渲染循环）
-  // 后 return {videoPath, stickersConfig}，交给抖音官方发布器（用户可加贴纸/标题后发布）。
+  // 抖音发布必须走该 open-type：点击触发本钩子，钩子内 await 录完（自包含渲染循环）
+  // 后 return {videoPath, ...回调}，交给抖音官方发布器（用户可加标题/贴纸后发布）。
+  // 步骤 tip 在录制时就烧进视频帧（_renderRecordFrame，左下角"A"开关控制），不靠发布器贴纸。
   // 首次点击=开始录制；录制中/启动中再点=取消（丢弃）。录制期间可见页照常播放，互不影响。
   async onUploadDouyinVideo(uploadOptions) {
     // 正在录制/启动中再点 = 取消（丢弃不发布）。
@@ -1422,7 +1412,7 @@ Page({
     }
     if (!videoPath) return null;
 
-    const params = {
+    return {
       videoPath,
       success: (cb) => {
         console.log('[publish] 发布成功', cb);
@@ -1437,11 +1427,6 @@ Page({
         console.log('[publish] complete', cb);
       }
     };
-    // 各步骤 tip 作为文字贴纸传给发布器（需抖音基础库 ≥2.65.0；无 tip 时不带该字段，
-    // 老版本/无提示的图案不受影响）。用户可在发布器里拖动/删除这些文字。
-    const tipStickers = buildTipStickers(this.data.drawing.steps);
-    if (tipStickers.length) params.stickersConfig = { text: tipStickers };
-    return params;
   },
 
   // 开始录制并等待其结束：录完 resolve 视频临时路径；取消/出错 reject。
@@ -1555,6 +1540,68 @@ Page({
         this.drawUserStroke(ctx, cur.stroke, sim.uProgress);
       }
     }
+    // 步骤字幕：底部中间（左下角"A"开关控制，录制中切换实时生效）。
+    // 抖音端录制画布是可见画布本身（无 recShift 偏移），直接单位变换即可。
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (this.data.recShowTip) this._drawRecordTip(ctx, this._recTipText(sim), w, h);
+  },
+
+  // 当前录制帧对应的字幕文字（步骤 tip；用户回放阶段显示"你的作品"）。同微信端。
+  _recTipText(sim) {
+    const drawing = this.data.drawing;
+    if (!drawing || !drawing.steps || !drawing.steps.length) return '';
+    if (sim.phase === 'user' || sim.phase === 'done') return '你的作品';
+    if (sim.phase === 'pattern') {
+      if (sim.step > sim.endStep) return '';
+      const st = drawing.steps[sim.step];
+      return (st && st.tip) ? String(st.tip) : '';
+    }
+    return '';
+  },
+
+  // 字幕：画布底部中间，白底圆角胶囊 + 居中文字，长文本自动缩小字号换行（最多两行）。
+  // 同微信端 _drawRecordTip，坐标单位 = 录制画布自身（w×h）。
+  _drawRecordTip(ctx, text, w, h) {
+    if (!text) return;
+    const size = Math.round(w / 16);
+    ctx.save();
+    ctx.font = '500 ' + size + 'px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const maxW = w * 0.82;
+    let lines = [text];
+    if (ctx.measureText(text).width > maxW) {
+      const mid = Math.ceil(text.length / 2);
+      const l1 = text.slice(0, mid);
+      const l2 = text.slice(mid);
+      const shrink = Math.max(0.6, maxW / Math.max(ctx.measureText(l1).width, ctx.measureText(l2).width));
+      ctx.font = '500 ' + Math.round(size * shrink) + 'px sans-serif';
+      lines = [l1, l2];
+    }
+    const lineH = size * 1.4;
+    const boxW = Math.min(maxW, Math.max(
+      ctx.measureText(lines[0]).width,
+      ctx.measureText(lines[1] || '').width
+    ) + size * 1.6);
+    const boxH = lineH * lines.length + size * 0.6;
+    const boxX = (w - boxW) / 2;
+    const boxY = h - boxH - size * 0.8;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    const r = boxH / 2;
+    ctx.beginPath();
+    ctx.moveTo(boxX + r, boxY);
+    ctx.arcTo(boxX + boxW, boxY, boxX + boxW, boxY + boxH, r);
+    ctx.arcTo(boxX + boxW, boxY + boxH, boxX, boxY + boxH, r);
+    ctx.arcTo(boxX, boxY + boxH, boxX, boxY, r);
+    ctx.arcTo(boxX, boxY, boxX + boxW, boxY, r);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#333';
+    const midY = boxY + boxH / 2;
+    for (let i = 0; i < lines.length; i++) {
+      ctx.fillText(lines[i], w / 2, midY + (i - (lines.length - 1) / 2) * lineH);
+    }
+    ctx.restore();
   },
 
   // 录制帧捕获 + 诊断指纹。

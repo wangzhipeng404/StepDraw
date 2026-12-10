@@ -27,7 +27,7 @@
     </view>
   </view>
 
-  <!-- 左下角悬浮按钮行：倍速（左）+ 填色开关（右），flex 并排（倍速按钮宽度可变，flex 自动留间距） -->
+  <!-- 左下角悬浮按钮行：倍速 + 填色开关 + 字幕开关，flex 并排（倍速按钮宽度可变，flex 自动留间距） -->
   <view class="fab-row">
     <view class="speed-fab" bindtap="onSpeedTap" hover-class="speed-fab-hover">
       <text class="speed-fab-text">{{speed}}x</text>
@@ -36,6 +36,11 @@
          开启时整块填色（桶图标高亮），关闭时填色步骤整步跳过。 -->
     <view class="fill-fab {{playFills ? 'active' : ''}}" bindtap="onTogglePlayFills" hover-class="speed-fab-hover">
       <image class="fill-fab-icon" src="{{playFills ? '/images/bucket_active.png' : '/images/bucket.png'}}" mode="aspectFit" />
+    </view>
+    <!-- 字幕开关：录制时是否在视频底部中间烧入步骤 tip（"A"高亮=显示）。
+         录制中可实时切换生效；不影响页面可见播放的 tip 覆盖层。 -->
+    <view class="tip-fab {{recShowTip ? 'active' : ''}}" bindtap="onToggleRecShowTip" hover-class="speed-fab-hover">
+      <text class="tip-fab-text">A</text>
     </view>
   </view>
 
