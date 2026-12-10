@@ -33,9 +33,11 @@ function isPatternFillStroke(stroke) {
     && stroke.fill !== 'none';
 }
 
-// 一个笔画的播放时长长度：填色步骤记 0（整块出现、不占时长），普通笔画 = 弧长
-// （新格式优先用转换器预计算的 d 总长 stroke.length，曲线弧长比折线弦长更接近
-// 真实手感；缺省回退 points 折线弧长）。与 web 端 getStrokePlayLength 一致。
+// 一个笔画的播放时长长度：填色步骤记 0（与 web/微信不同：那里填色占固定淡入时长
+// FILL_PLAY_LENGTH；抖音端显示/录制按"笔画数量均分"进度，填色块本就占一个均分时隙，
+// 给它加时长会拖慢同步的线条，故保持 0，只在渲染处用它所在时隙的 progress 做淡入，
+// 见 drawStroke 填色分支），普通笔画 = 弧长（新格式优先用转换器预计算的 d 总长
+// stroke.length，曲线弧长比折线弦长更接近真实手感；缺省回退 points 折线弧长）。
 function getStrokePlayLength(stroke) {
   if (isPatternFillStroke(stroke)) return 0;
   if (stroke.hidden) return 0; // 隐藏笔画不占播放时间
@@ -119,6 +121,18 @@ function renderPatternFillStrokeWithOpacity(ctx, stroke) {
   const opacity = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
   ctx.save();
   if (opacity < 1) ctx.globalAlpha *= opacity;
+  renderPatternFillStroke(ctx, stroke);
+  ctx.restore();
+}
+
+// 填色淡入渲染：progress<1 时叠加 globalAlpha *= progress（由浅变深），与 web/微信同口径。
+function renderPatternFillStrokeWithProgress(ctx, stroke, progress) {
+  if (progress >= 1) { renderPatternFillStrokeWithOpacity(ctx, stroke); return; }
+  if (progress <= 0) return;
+  const opacity = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
+  ctx.save();
+  if (opacity < 1) ctx.globalAlpha *= opacity;
+  ctx.globalAlpha *= progress;
   renderPatternFillStroke(ctx, stroke);
   ctx.restore();
 }
@@ -850,8 +864,10 @@ Page({
     // 填色步骤：整块填色、不描边（不随 progress 生长）。playFills 关时整步不画。
     // 抖音图案是直绘（不走离屏缓存），本分支覆盖 drawOutlineLayer 的三处直绘循环
     // （轮廓@15% / 已完成步骤 / 当前步动画）以及录制路径。
+    // 淡入：当前正在动画的填色块用其时隙 progress 由浅变深（进度<1 时）；已完成/
+    // 轮廓（progress=1）走整块，行为不变。
     if (isPatternFillStroke(stroke)) {
-      if (this.data.playFills) renderPatternFillStrokeWithOpacity(ctx, stroke);
+      if (this.data.playFills) renderPatternFillStrokeWithProgress(ctx, stroke, progress);
       return;
     }
 

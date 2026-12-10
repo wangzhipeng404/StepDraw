@@ -22,9 +22,14 @@ function isPatternFillStroke(stroke) {
     && stroke.fill !== 'none';
 }
 
+// 填色笔画的播放"长度"（单位同线条弧长）：固定常数，让每个填色块获得一段非零
+// 时长做淡入过渡，而非零时长瞬间出现。取值让 1× 档下淡入约 0.1~0.24s。与 web 端
+// FILL_PLAY_LENGTH 同值同口径（三端一致）。故意不按多边形周长折算——小色块会一闪而过。
+const FILL_PLAY_LENGTH = 24;
+
 function getStrokePlayLength(stroke) {
-  if (isPatternFillStroke(stroke)) return 0;
-  if (stroke.hidden) return 0; // 隐藏笔画不占播放时间
+  if (stroke.hidden) return 0; // 隐藏笔画不占播放时间（填色块也在此归零）
+  if (isPatternFillStroke(stroke)) return FILL_PLAY_LENGTH;
   if (typeof stroke.length === 'number' && stroke.length > 0) return stroke.length;
   return getStrokeLength(stroke);
 }
@@ -331,7 +336,8 @@ Page({
         const s = strokes[i];
         const p = progresses[i];
         if (isPatternFillStroke(s)) {
-          if (p >= 1) this.drawStroke(ctx, s, 1, '#000', false, t.scale);
+          // 填色占固定时长，p 在其窗口内 0→1，直接当淡入因子（由浅变深）
+          this.drawStroke(ctx, s, p, '#000', false, t.scale);
           continue;
         }
         if (p <= 0) continue;
@@ -380,7 +386,7 @@ Page({
     if (points.length < 2 && !path) return;
 
     if (isPatternFillStroke(stroke)) {
-      if (this.data.playFills) this._fillPattern(ctx, stroke);
+      if (this.data.playFills) this._fillPattern(ctx, stroke, progress);
       return;
     }
 
@@ -436,13 +442,16 @@ Page({
     ctx.restore();
   },
 
-  _fillPattern(ctx, stroke) {
+  _fillPattern(ctx, stroke, progress) {
     const color = stroke.fill || stroke.color;
     if (!color || color === 'none') return;
+    const p = typeof progress === 'number' ? progress : 1;
+    if (p <= 0) return;
     const pts = stroke.points || [];
     ctx.save();
     const op = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
     if (op < 1) ctx.globalAlpha *= op;
+    if (p < 1) ctx.globalAlpha *= p; // 淡入：由浅变深（与 web 端同口径）
     ctx.fillStyle = color;
     ctx.beginPath();
     if (pts.length >= 3) {
@@ -1277,7 +1286,8 @@ Page({
           const s = strokes[i];
           const p = progresses[i];
           if (isPatternFillStroke(s)) {
-            if (p >= 1) this.drawStroke(ctx, s, 1, '#000', false, t.scale);
+            // 填色占固定时长，p 在其窗口内 0→1，直接当淡入因子（与播放画面同口径）
+            this.drawStroke(ctx, s, p, '#000', false, t.scale);
             continue;
           }
           if (p <= 0) continue;

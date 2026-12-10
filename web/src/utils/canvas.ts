@@ -235,12 +235,17 @@ export function adaptiveBaseSpeed(totalLen: number): number {
 // 播放倍速循环档位：高速档给极密线条素材（如 landspace）兜底。
 export const PLAY_SPEED_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 10, 20];
 
-// 笔画的播放时长长度：填色笔画记 0（到达即整块出现，不占时长、多边形周长
-// 不应折算成"生长速度"），普通笔画 = 弧长（新格式优先用转换器预计算的 d 总长
-// stroke.length，曲线弧长比折线弦长更接近真实手感；缺省回退 points 折线弧长）。
-// 进度映射/步长计算统一走这里。
+// 填色笔画的播放"长度"（单位同线条弧长）：固定常数，让每个填色块获得一段
+// 非零时长做淡入过渡，而非零时长瞬间出现。取值让 1× 档下淡入约 0.1~0.24s
+//（基础速度 100~300u/s）。故意不按多边形周长折算——小色块会一闪而过，
+// 固定值保证任何大小的填充都有可感知的过渡；倍速 2× 起约 0.12s 仍可见。
+export const FILL_PLAY_LENGTH = 24;
+
+// 笔画的播放时长长度：填色笔画 = 固定淡入时长（见 FILL_PLAY_LENGTH），普通
+// 笔画 = 弧长（新格式优先用转换器预计算的 d 总长 stroke.length，曲线弧长比折线
+// 弦长更接近真实手感；缺省回退 points 折线弧长）。进度映射/步长计算统一走这里。
 export function getStrokePlayLength(stroke: Stroke): number {
-  if (isPatternFillStroke(stroke)) return 0;
+  if (isPatternFillStroke(stroke)) return FILL_PLAY_LENGTH;
   if (typeof stroke.length === 'number' && stroke.length > 0) return stroke.length;
   return calculateStrokeLengths(stroke.points).totalLength;
 }
@@ -272,7 +277,8 @@ export function renderPatternFillStroke(
 }
 
 // 填色笔画的播放/引导渲染入口：应用新格式的 stroke.opacity（半透明图层叠加）
-// 后调 renderPatternFillStroke，再恢复 globalAlpha。所有播放端调用统一走这里。
+// 后调 renderPatternFillStroke，再恢复 globalAlpha。已完成步骤/轮廓底图等"整块"
+// 场景统一走这里。
 function renderPatternFillStrokeWithOpacity(
   ctx: CanvasRenderingContext2D,
   stroke: Stroke
@@ -280,6 +286,23 @@ function renderPatternFillStrokeWithOpacity(
   const opacity = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
   ctx.save();
   if (opacity < 1) ctx.globalAlpha *= opacity;
+  renderPatternFillStroke(ctx, stroke);
+  ctx.restore();
+}
+
+// 填色笔画的"当前步动画"渲染：progress=1 走 WithOpacity（整块）；progress<1 叠加
+// globalAlpha *= progress 实现淡入（颜色由浅变深）。
+function renderPatternFillStrokeWithProgress(
+  ctx: CanvasRenderingContext2D,
+  stroke: Stroke,
+  progress: number
+): void {
+  if (progress >= 1) { renderPatternFillStrokeWithOpacity(ctx, stroke); return; }
+  if (progress <= 0) return;
+  const opacity = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
+  ctx.save();
+  if (opacity < 1) ctx.globalAlpha *= opacity;
+  ctx.globalAlpha *= progress;
   renderPatternFillStroke(ctx, stroke);
   ctx.restore();
 }
@@ -626,8 +649,8 @@ export interface RenderLayersArgs {
   currentStep: number;
   stepProgress: number;
   showOutline: boolean;
-  // 是否播放填色步骤（涂色本数据里的封闭多边形）。只控制"渲染"：填色步骤时长本就记 0，
-  // 关掉时它们被瞬间跳过且整块不画；开着时按多边形整块填色（到达即出现）。
+  // 是否播放填色步骤（涂色本数据里的封闭多边形）。只控制"渲染"：填色步骤占固定
+  // 淡入时长（FILL_PLAY_LENGTH），关掉时它们被跳过且整块不画；开着时淡入渐显。
   playFills: boolean;
   userActions: UserAction[];
   currentStroke: UserStroke | null;
@@ -1568,9 +1591,9 @@ function renderCurrentStep(
       if (completedStrokes < strokes.length) {
         const current = strokes[completedStrokes];
         if (isPatternFillStroke(current)) {
-          // 零长度笔画位于弧长位置 accumulatedLength：进度位置到达/越过它才出现
-          // （避免"后面的线还没长到，填充却先冒出来"）
-          if (targetLength >= accumulatedLength && playFills) renderPatternFillStrokeWithOpacity(ctx, current);
+          // 填色笔画占固定时长（FILL_PLAY_LENGTH），currentStrokeProgress 在其窗口内
+          // 0→1，直接当淡入因子用（由浅变深）。窗口起点对齐弧长位置 accumulatedLength。
+          if (playFills) renderPatternFillStrokeWithProgress(ctx, current, currentStrokeProgress);
         } else {
           renderStroke(ctx, current, currentStrokeProgress, PLAY_STROKE_COLOR, true);
         }
