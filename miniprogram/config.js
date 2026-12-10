@@ -74,6 +74,7 @@ module.exports = {
   BASE_URL,
   PLAY_STROKE_COLOR,
   adaptiveBaseSpeed,
+  MIN_BASE_PLAY_SPEED,
   PLAY_SPEED_STEPS,
   ICP_NUMBER,
   ICP_VERIFY_URL,
