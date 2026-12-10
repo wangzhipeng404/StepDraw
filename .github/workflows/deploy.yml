@@ -4,9 +4,12 @@
 name: Deploy to GitHub Pages
 
 on:
-  # 当推送到 main 分支时自动触发
+  # 仅当推送到 main 且 web/ 目录有变动时自动触发构建
   push:
     branches: [main]
+    paths:
+      - 'web/**'
+      - '.github/workflows/deploy.yml'
   # 允许手动触发
   workflow_dispatch:
 
