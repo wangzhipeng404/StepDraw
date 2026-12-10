@@ -36,12 +36,12 @@ DATA_DIR = "web/public/data"
 #   - 多类别（目录下有子分类，如 quickdraw）：点卡片进子分类页
 GROUPS = [
     {"id": "simple",        "name": "简笔画", "emoji": "🖊️"},
+    {"id": "painting",      "name": "油画",   "emoji": "🖌️"},
     {"id": "featured",      "name": "综合",   "emoji": "✨"},
     {"id": "linedrawer",    "name": "漫画",   "emoji": "🎭"},
     {"id": "animals",       "name": "动物",   "emoji": "🦁"},
     {"id": "plants",        "name": "植物",   "emoji": "🌿"},
     {"id": "landspace",     "name": "风景",   "emoji": "🏞️"},
-    {"id": "simple",        "name": "简笔画", "emoji": "🖍️"},
     {"id": "quickdraw",     "name": "动物线稿", "emoji": "✏️"},
     {"id": "tuberlin",      "name": "万物",   "emoji": "🎪"},
     {"id": "aiposegallery", "name": "人物",   "emoji": "🧍"},
