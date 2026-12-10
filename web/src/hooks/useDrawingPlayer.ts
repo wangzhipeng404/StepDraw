@@ -22,7 +22,7 @@ export function useDrawingPlayer({ drawing, initialState }: UseDrawingPlayerProp
     drawing.steps.reduce((sum, step) => sum + step.strokes.reduce((a, s) => a + getLineLength(s), 0), 0)
   ), [drawing.steps]);
 
-  // 预计算每个步骤的播放长度（线条弧长 + 填色过渡时长 = FILL_FADE_SECONDS*baseSpeed）
+  // 预计算每个步骤的播放长度（线条弧长 + 填色过渡时长 = fillFadeSeconds*baseSpeed，按高度折算）
   const stepLengths = useMemo(() => {
     return drawing.steps.map(step => getStepLength(step.strokes, baseSpeed));
   }, [drawing.steps, baseSpeed]);

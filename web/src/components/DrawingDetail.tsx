@@ -375,8 +375,8 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
     if (replayRef.current?.active) return;
     if (drawing.steps.length === 0) return;
     const steps = drawing.steps;
-    // 每步播放长度 = 线条弧长 + 填色过渡时长（FILL_FADE_SECONDS*baseSpeed），与
-    // useDrawingPlayer 的 getStepLength 同口径，保证回放节奏与正常播放一致。
+    // 每步播放长度 = 线条弧长 + 填色过渡时长（fillFadeSeconds*baseSpeed，按高度折算），
+    // 与 useDrawingPlayer 的 getStepLength 同口径，保证回放节奏与正常播放一致。
     const stepLengths = steps.map(st => getStepLength(st.strokes, baseSpeed));
     const actionsArr = userActionsRef.current;
     const uLens = actionsArr.map(a => a.kind === 'stroke' ? calculateStrokeLengths(a.stroke.points).totalLength : 0);

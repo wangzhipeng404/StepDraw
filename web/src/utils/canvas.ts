@@ -235,12 +235,24 @@ export function adaptiveBaseSpeed(totalLen: number): number {
 // 播放倍速循环档位：高速档给极密线条素材（如 landspace）兜底。
 export const PLAY_SPEED_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 10, 20];
 
-// 填色笔画的过渡动画时长（墙钟秒，1× 档）：固定秒数让每个填色块无论所在素材
-// 多密集都有可感知的过渡。实现上转成"播放长度" = FILL_FADE_SECONDS * baseSpeed
-//（见 getFillPlayLength）：基础速度随素材密度自适应（100~300u/s），乘回秒数后，
-// 在 1× 下所有素材的填色过渡都约 FILL_FADE_SECONDS 秒——landspace（300u/s）不再
-// 因速度顶格而一闪而过。故意不按多边形周长折算（小色块会一闪而过）。
-export const FILL_FADE_SECONDS = 0.2;
+// 填色笔画的扫光过渡时长（墙钟秒，1× 档）：按填色块的"高度"折算，让扫光前沿
+// 以恒定速度自上而下扫过——面积/高度大的填满久一点、小的快一点，避免"大的显得
+// 很快、小的又偏慢"。时长 = clamp(高度 / FILL_FADE_SPEED, MIN, MAX)，高度用包围盒
+// 高（扫光方向），无 points 时退回 MIN。单位与 viewBox 一致。
+export const FILL_FADE_SPEED = 8;   // 扫光前沿速度（viewBox 单位 / 秒）
+export const FILL_FADE_MIN = 0.15;  // 下限：极小色块仍保留可感知过渡
+export const FILL_FADE_MAX = 1.5;   // 上限：极大色块不拖太久
+function fillFadeSeconds(stroke: Stroke): number {
+  const pts = Array.isArray(stroke.points) ? stroke.points : null;
+  let h = 0;
+  if (pts && pts.length >= 2) {
+    let minY = Infinity, maxY = -Infinity;
+    for (const p of pts) { if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1]; }
+    h = Math.max(0, maxY - minY);
+  }
+  const s = h / FILL_FADE_SPEED;
+  return Math.max(FILL_FADE_MIN, Math.min(FILL_FADE_MAX, s));
+}
 
 // 单条笔画的"线条弧长"（不含填色时长）。用来算基础速度：只按线条总弧长自适应，
 // 不含填色播放时长，避免"填色时长依赖 baseSpeed、baseSpeed 又依赖填色时长"的循环。
@@ -250,10 +262,12 @@ export function getLineLength(stroke: Stroke): number {
   return calculateStrokeLengths(stroke.points).totalLength;
 }
 
-// 填色笔画的播放长度（单位同线条弧长）= 固定过渡秒数 × 基础速度（见 FILL_FADE_SECONDS）。
+// 填色笔画的播放长度（单位同线条弧长）= 按高度折算的过渡秒数 × 基础速度。
+// 基础速度只由线条弧长决定（见 getLineLength），此处乘回秒数把墙钟时长换算成
+// 播放长度，保证 1× 下扫光时长 = fillFadeSeconds。
 export function getFillPlayLength(stroke: Stroke, baseSpeed: number): number {
   if (!isPatternFillStroke(stroke)) return 0;
-  return FILL_FADE_SECONDS * (baseSpeed || MIN_BASE_PLAY_SPEED);
+  return fillFadeSeconds(stroke) * (baseSpeed || MIN_BASE_PLAY_SPEED);
 }
 
 // 笔画的播放时长长度（静态口径，不含填色过渡时长）：填色记 0（其过渡时长是
@@ -266,7 +280,7 @@ export function getStrokePlayLength(stroke: Stroke): number {
   return calculateStrokeLengths(stroke.points).totalLength;
 }
 
-// 一个步骤的"播放长度"：线条弧长 + 填色过渡时长（每条 = FILL_FADE_SECONDS*baseSpeed）。
+// 一个步骤的"播放长度"：线条弧长 + 填色过渡时长（每条 = fillFadeSeconds*baseSpeed，按高度折算）。
 // 播放推进、步长、进度映射统一用这个（含填色时长）；baseSpeed 仅由线条弧长决定。
 export function getStepLength(strokes: Stroke[], baseSpeed: number): number {
   let total = 0;
@@ -730,11 +744,11 @@ export interface RenderLayersArgs {
   currentStep: number;
   stepProgress: number;
   showOutline: boolean;
-  // 是否播放填色步骤（涂色本数据里的封闭多边形）。只控制"渲染"：填色步骤占固定
-  // 过渡时长（FILL_FADE_SECONDS * baseSpeed），关掉时它们被跳过且整块不画；开着时扫光渐显。
+  // 是否播放填色步骤（涂色本数据里的封闭多边形）。只控制"渲染"：填色步骤占按高度
+  // 折算的过渡时长（fillFadeSeconds * baseSpeed），关掉时它们被跳过且整块不画；开着时扫光渐显。
   playFills: boolean;
-  // 播放基础速度（单位/秒，仅由线条弧长自适应得到）：用于把填色固定过渡秒数折算成
-  // 播放长度（FILL_FADE_SECONDS * baseSpeed），让各密度素材的填色过渡时长一致。
+  // 播放基础速度（单位/秒，仅由线条弧长自适应得到）：用于把填色过渡秒数折算成
+  // 播放长度（fillFadeSeconds * baseSpeed），各密度素材下扫光墙钟时长一致。
   baseSpeed: number;
   userActions: UserAction[];
   currentStroke: UserStroke | null;
@@ -1616,8 +1630,8 @@ function renderCurrentStep(
       renderStroke(ctx, stroke, 1, '#000', false);
     }
   } else {
-    // 基于笔画总长度做进度映射：线条 = 弧长，填色 = FILL_FADE_SECONDS * baseSpeed
-    //（固定过渡秒数，见 getFillPlayLength）。
+    // 基于笔画总长度做进度映射：线条 = 弧长，填色 = 按高度折算的过渡秒数 * baseSpeed
+    //（见 getFillPlayLength）。
     const strokeLengths: number[] = [];
     let totalLength = 0;
     for (const stroke of strokes) {
@@ -1677,7 +1691,7 @@ function renderCurrentStep(
       if (completedStrokes < strokes.length) {
         const current = strokes[completedStrokes];
         if (isPatternFillStroke(current)) {
-          // 填色占固定过渡时长（FILL_FADE_SECONDS * baseSpeed），currentStrokeProgress
+          // 填色占按高度折算的过渡时长（fillFadeSeconds * baseSpeed），currentStrokeProgress
           // 在其窗口内 0→1，作扫光揭示进度（自上而下擦入）。窗口起点对齐弧长位置
           // accumulatedLength。
           if (playFills) renderPatternFillStrokeWithSweep(ctx, current, currentStrokeProgress);
