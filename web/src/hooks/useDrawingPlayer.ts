@@ -1,16 +1,11 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import type { Drawing, PlayState, DemoMode, Stroke } from '../types';
-import { getStrokePlayLength, adaptiveBaseSpeed, PLAY_SPEED_STEPS } from '../utils/canvas';
+import type { Drawing, PlayState, DemoMode } from '../types';
+import { getLineLength, getStepLength, adaptiveBaseSpeed, PLAY_SPEED_STEPS } from '../utils/canvas';
 
 interface UseDrawingPlayerProps {
   drawing: Drawing;
   mode: DemoMode;
   initialState?: Partial<PlayState>;
-}
-
-// 计算一个步骤的总长度（所有笔画播放时长长度之和；填色笔画记 0）
-function getStepLength(step: { strokes: Stroke[] }): number {
-  return step.strokes.reduce((sum, stroke) => sum + getStrokePlayLength(stroke), 0);
 }
 
 // 播放帧率上限：30Hz（对齐小程序端 50ms tick 的量级）。进度增量按真实
@@ -21,15 +16,16 @@ const PLAY_MIN_INTERVAL = 1000 / 30;
 export function useDrawingPlayer({ drawing, initialState }: UseDrawingPlayerProps) {
   const totalSteps = drawing.steps.length;
 
-  // 预计算每个步骤的长度和总长度
-  const stepLengths = useMemo(() => {
-    return drawing.steps.map(step => getStepLength(step));
-  }, [drawing.steps]);
+  // 基础速度只按"线条"总弧长自适应（简笔画→下限100，密排线→上限300），不含填色
+  // 过渡时长（填色时长反过来依赖 baseSpeed，避免循环依赖）。整幅只算一次，倍速在其上相乘。
+  const baseSpeed = useMemo(() => adaptiveBaseSpeed(
+    drawing.steps.reduce((sum, step) => sum + step.strokes.reduce((a, s) => a + getLineLength(s), 0), 0)
+  ), [drawing.steps]);
 
-  // 基础速度按整幅素材总弧长自适应（简笔画→下限100，密排线→上限300），
-  // 整幅只算一次；倍速在其上相乘。
-  const totalLen = useMemo(() => stepLengths.reduce((a, b) => a + b, 0), [stepLengths]);
-  const baseSpeed = useMemo(() => adaptiveBaseSpeed(totalLen), [totalLen]);
+  // 预计算每个步骤的播放长度（线条弧长 + 填色过渡时长 = FILL_FADE_SECONDS*baseSpeed）
+  const stepLengths = useMemo(() => {
+    return drawing.steps.map(step => getStepLength(step.strokes, baseSpeed));
+  }, [drawing.steps, baseSpeed]);
 
   const [state, setState] = useState<PlayState>({
     currentStep: 0,
@@ -251,6 +247,7 @@ export function useDrawingPlayer({ drawing, initialState }: UseDrawingPlayerProp
       togglePlayFills,
       setGlobalProgress
     },
-    getGlobalProgress
+    getGlobalProgress,
+    baseSpeed
   };
 }

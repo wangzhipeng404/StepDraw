@@ -34,9 +34,10 @@ export function useDrawingCanvas() {
     drawing: Drawing,
     currentStep: number,
     stepProgress: number,
-    playFills: boolean
+    playFills: boolean,
+    baseSpeed: number
   ) => {
-    return exportLayersToDataURL(layerStateRef.current, drawing, currentStep, stepProgress, playFills);
+    return exportLayersToDataURL(layerStateRef.current, drawing, currentStep, stepProgress, playFills, baseSpeed);
   }, []);
 
   return { outlineRef, historyRef, brushRef, render, exportToDataURL };

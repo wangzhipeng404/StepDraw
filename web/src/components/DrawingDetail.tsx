@@ -7,7 +7,7 @@ import { STROKE_TYPES } from '../types';
 import { loadDrawing } from '../data/drawings';
 import { useDrawingPlayer } from '../hooks/useDrawingPlayer';
 import { useDrawingCanvas } from '../hooks/useDrawingCanvas';
-import { toImagePoint, zoomAnchored, IDENTITY_VIEW, buildUnderlay, isPointInMask, pickLineForRecolor, pickUserActionIndex, thinStrokePoints, snapStrokeToLine, getFillDpr, requestFloodFill, requestLassoFill, applyViewTransform, calculateStrokeLengths, getStrokePlayLength, adaptiveBaseSpeed } from '../utils/canvas';
+import { toImagePoint, zoomAnchored, IDENTITY_VIEW, buildUnderlay, isPointInMask, pickLineForRecolor, pickUserActionIndex, thinStrokePoints, snapStrokeToLine, getFillDpr, requestFloodFill, requestLassoFill, applyViewTransform, calculateStrokeLengths, getLineLength, getStepLength, adaptiveBaseSpeed } from '../utils/canvas';
 import type { ViewTransform } from '../utils/canvas';
 import { Navbar } from './Navbar';
 import { Popover, type PopoverItem } from './Popover';
@@ -93,7 +93,7 @@ interface DrawingCanvasProps {
 }
 
 function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
-  const { state, actions, getGlobalProgress } = useDrawingPlayer({
+  const { state, actions, getGlobalProgress, baseSpeed } = useDrawingPlayer({
     drawing,
     mode: 'continuous'
   });
@@ -248,6 +248,7 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
             stepProgress: state.progress,
             showOutline: state.showOutline,
             playFills: state.playFills,
+            baseSpeed,
             userActions,
             currentStroke: currentStrokeRef.current,
             view: viewRef.current
@@ -263,7 +264,7 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
     return () => {
       cancelAnimationFrame(animationId);
     };
-  }, [drawing, state.currentStep, state.progress, state.showOutline, state.playFills, userActions, drawLassoPreview]);
+  }, [drawing, state.currentStep, state.progress, state.showOutline, state.playFills, baseSpeed, userActions, drawLassoPreview]);
 
   // 回放循环：与正常播放同速度（自适应基础速度 × speed 单位/s）逐帧推进，独立驱动画布。
   // 与小程序 show 页 / DrawingStudio 同逻辑：图案阶段逐笔生长（只到已播到的步骤，
@@ -275,9 +276,9 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
     sim.active = true;
     const actionsArr = userActionsRef.current;
     const total = drawing.steps.length;
-    // 基础速度按素材总弧长自适应（同 useDrawingPlayer）：简笔画→下限100，密排线→上限300
+    // 基础速度只按线条总弧长自适应（同 useDrawingPlayer）：简笔画→下限100，密排线→上限300
     const baseSpeed = adaptiveBaseSpeed(
-      drawing.steps.reduce((sum, st) => sum + st.strokes.reduce((a, s) => a + getStrokePlayLength(s), 0), 0)
+      drawing.steps.reduce((sum, st) => sum + st.strokes.reduce((a, s) => a + getLineLength(s), 0), 0)
     );
     let animationId: number;
 
@@ -353,6 +354,7 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
         stepProgress,
         showOutline: false,
         playFills: state.playFills,
+        baseSpeed,
         userActions: revealed,
         currentStroke,
         currentStrokeProgress,
@@ -373,8 +375,9 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
     if (replayRef.current?.active) return;
     if (drawing.steps.length === 0) return;
     const steps = drawing.steps;
-    // 填色步骤不占时长（到达即整块出现，同 useDrawingPlayer 的 getStrokePlayLength）
-    const stepLengths = steps.map(st => st.strokes.reduce((sum, s) => sum + getStrokePlayLength(s), 0));
+    // 每步播放长度 = 线条弧长 + 填色过渡时长（FILL_FADE_SECONDS*baseSpeed），与
+    // useDrawingPlayer 的 getStepLength 同口径，保证回放节奏与正常播放一致。
+    const stepLengths = steps.map(st => getStepLength(st.strokes, baseSpeed));
     const actionsArr = userActionsRef.current;
     const uLens = actionsArr.map(a => a.kind === 'stroke' ? calculateStrokeLengths(a.stroke.points).totalLength : 0);
     // 放映上限：只回放已播到的步骤（含该步），不提前露出未播步骤（同小程序 show 页 playedStep 上限）
@@ -388,7 +391,7 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
       done: false
     };
     setReplaying(true);
-  }, [drawing.steps, state.currentStep]);
+  }, [drawing.steps, state.currentStep, baseSpeed]);
 
   // 停止回放
   const stopReplay = useCallback(() => {
@@ -968,7 +971,7 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
   // 导出为图片（按原始视图合并三层，不受当前缩放/平移影响）
   const handleExport = useCallback(() => {
     try {
-      const dataUrl = exportToDataURL(drawing, state.currentStep, state.progress, state.playFills);
+      const dataUrl = exportToDataURL(drawing, state.currentStep, state.progress, state.playFills, baseSpeed);
       if (!dataUrl) return;
       const link = document.createElement('a');
       link.download = `${drawing.name || 'drawing'}-${Date.now()}.png`;
@@ -978,7 +981,7 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
       console.error('导出失败:', err);
       alert('导出失败，请重试');
     }
-  }, [exportToDataURL, drawing, state.currentStep, state.progress, state.playFills]);
+  }, [exportToDataURL, drawing, state.currentStep, state.progress, state.playFills, baseSpeed]);
 
   // 导出用户绘制路径为 JSON（输出本项目标准案例格式：steps[].strokes，
   // 与数据目录里的图案 JSON 一致，可直接被 gen_thumbnails.py 渲染）。
@@ -1074,7 +1077,7 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
     if (navigator.share && window.isSecureContext) {
       // Web Share Level 2：可附带文件（图片）。不支持 files 的平台回退为纯链接分享。
       try {
-        const dataUrl = exportToDataURL(drawing, state.currentStep, state.progress, state.playFills);
+        const dataUrl = exportToDataURL(drawing, state.currentStep, state.progress, state.playFills, baseSpeed);
         if (dataUrl) {
           const blob = dataUrlToBlob(dataUrl);
           const file = new File([blob], `${drawing.name || 'drawing'}.png`, { type: 'image/png' });
@@ -1101,7 +1104,7 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
     } else {
       alert(url);
     }
-  }, [exportToDataURL, drawing, state.currentStep, state.progress, state.playFills]);
+  }, [exportToDataURL, drawing, state.currentStep, state.progress, state.playFills, baseSpeed]);
 
   // 丢弃进行中的套索圈选（换工具/退出绘制模式时）：清点列 + 复位手势 + 清顶层预览
   const discardLasso = useCallback(() => {

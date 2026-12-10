@@ -24,7 +24,7 @@ import type { Drawing, UserAction, UserStroke, StrokeType, UserFill } from '../t
 import { STROKE_TYPES } from '../types';
 import { useDrawingPlayer } from '../hooks/useDrawingPlayer';
 import { useDrawingCanvas } from '../hooks/useDrawingCanvas';
-import { toImagePoint, applyViewTransform, zoomAnchored, IDENTITY_VIEW, buildUnderlay, isPointInMask, pickLineForRecolor, pickUserActionIndex, thinStrokePoints, snapStrokeToLine, calculateStrokeLengths, getStrokePlayLength, startCanvasRecording, downloadBlob, getFillDpr, requestFloodFill, requestLassoFill, adaptiveBaseSpeed } from '../utils/canvas';
+import { toImagePoint, applyViewTransform, zoomAnchored, IDENTITY_VIEW, buildUnderlay, isPointInMask, pickLineForRecolor, pickUserActionIndex, thinStrokePoints, snapStrokeToLine, calculateStrokeLengths, getLineLength, getStepLength, startCanvasRecording, downloadBlob, getFillDpr, requestFloodFill, requestLassoFill, adaptiveBaseSpeed } from '../utils/canvas';
 import type { ViewTransform } from '../utils/canvas';
 import { imageToDrawing } from '../utils/imageProcessor';
 import { useStudio } from '../context/StudioContext';
@@ -75,7 +75,7 @@ interface DrawingStudioProps {
 }
 
 export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
-  const { state, actions, getGlobalProgress } = useDrawingPlayer({ drawing, mode: 'continuous' });
+  const { state, actions, getGlobalProgress, baseSpeed } = useDrawingPlayer({ drawing, mode: 'continuous' });
   const { outlineRef, historyRef, brushRef, render, exportToDataURL } = useDrawingCanvas();
   const { selectDrawing } = useStudio();
   const renderRef = useRef(render);
@@ -251,6 +251,7 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
             stepProgress: state.progress,
             showOutline: state.showOutline,
             playFills: state.playFills,
+            baseSpeed,
             userActions,
             currentStroke: currentStrokeRef.current,
             view: viewRef.current
@@ -265,7 +266,7 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
     };
     animationId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(animationId);
-  }, [drawing, state.currentStep, state.progress, state.showOutline, state.playFills, userActions, compositeForRecord, drawLassoPreview]);
+  }, [drawing, state.currentStep, state.progress, state.showOutline, state.playFills, baseSpeed, userActions, compositeForRecord, drawLassoPreview]);
 
   // 回放循环：与正常播放同速度（自适应基础速度 × speed 单位/s）逐帧推进，独立驱动画布。
   useEffect(() => {
@@ -275,9 +276,9 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
     sim.active = true;
     const actionsArr = userActionsRef.current;
     const total = drawing.steps.length;
-    // 基础速度按素材总弧长自适应（同 useDrawingPlayer）：简笔画→下限100，密排线→上限300
+    // 基础速度只按线条总弧长自适应（同 useDrawingPlayer）：简笔画→下限100，密排线→上限300
     const baseSpeed = adaptiveBaseSpeed(
-      drawing.steps.reduce((sum, st) => sum + st.strokes.reduce((a, s) => a + getStrokePlayLength(s), 0), 0)
+      drawing.steps.reduce((sum, st) => sum + st.strokes.reduce((a, s) => a + getLineLength(s), 0), 0)
     );
     let animationId: number;
 
@@ -361,6 +362,7 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
         stepProgress,
         showOutline: false,
         playFills: state.playFills,
+        baseSpeed,
         userActions: revealed,
         currentStroke,
         currentStrokeProgress,
@@ -383,8 +385,9 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
     if (replayRef.current?.active) return;
     if (drawing.steps.length === 0) return;
     const steps = drawing.steps;
-    // 填色步骤不占时长（到达即整块出现，同 useDrawingPlayer 的 getStrokeLength）
-    const stepLengths = steps.map(st => st.strokes.reduce((sum, s) => sum + getStrokePlayLength(s), 0));
+    // 每步播放长度 = 线条弧长 + 填色过渡时长（FILL_FADE_SECONDS*baseSpeed），与
+    // useDrawingPlayer 的 getStepLength 同口径，保证回放节奏与正常播放一致。
+    const stepLengths = steps.map(st => getStepLength(st.strokes, baseSpeed));
     const actionsArr = userActionsRef.current;
     const uLens = actionsArr.map(a => a.kind === 'stroke' ? calculateStrokeLengths(a.stroke.points).totalLength : 0);
     replayRef.current = {
@@ -397,7 +400,7 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
       done: false
     };
     setReplaying(true);
-  }, [drawing.steps]);
+  }, [drawing.steps, baseSpeed]);
 
   // 停止回放
   const stopReplay = useCallback(() => {
@@ -957,7 +960,7 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
   // 保存图片
   const handleExport = useCallback(() => {
     try {
-      const dataUrl = exportToDataURL(drawing, state.currentStep, state.progress, state.playFills);
+      const dataUrl = exportToDataURL(drawing, state.currentStep, state.progress, state.playFills, baseSpeed);
       if (!dataUrl) return;
       const link = document.createElement('a');
       link.download = `${drawing.name || 'drawing'}-${Date.now()}.png`;
@@ -967,7 +970,7 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
       console.error('导出失败:', err);
       alert('导出失败，请重试');
     }
-  }, [exportToDataURL, drawing, state.currentStep, state.progress, state.playFills]);
+  }, [exportToDataURL, drawing, state.currentStep, state.progress, state.playFills, baseSpeed]);
 
   // 导出用户绘制路径 JSON（与竖屏详情同逻辑：viewBox 坐标）
   const handleExportJson = useCallback(() => {

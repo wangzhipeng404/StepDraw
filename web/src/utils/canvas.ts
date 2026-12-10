@@ -235,19 +235,43 @@ export function adaptiveBaseSpeed(totalLen: number): number {
 // 播放倍速循环档位：高速档给极密线条素材（如 landspace）兜底。
 export const PLAY_SPEED_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 10, 20];
 
-// 填色笔画的播放"长度"（单位同线条弧长）：固定常数，让每个填色块获得一段
-// 非零时长做淡入过渡，而非零时长瞬间出现。取值让 1× 档下淡入约 0.1~0.24s
-//（基础速度 100~300u/s）。故意不按多边形周长折算——小色块会一闪而过，
-// 固定值保证任何大小的填充都有可感知的过渡；倍速 2× 起约 0.12s 仍可见。
-export const FILL_PLAY_LENGTH = 24;
+// 填色笔画的过渡动画时长（墙钟秒，1× 档）：固定秒数让每个填色块无论所在素材
+// 多密集都有可感知的过渡。实现上转成"播放长度" = FILL_FADE_SECONDS * baseSpeed
+//（见 getFillPlayLength）：基础速度随素材密度自适应（100~300u/s），乘回秒数后，
+// 在 1× 下所有素材的填色过渡都约 FILL_FADE_SECONDS 秒——landspace（300u/s）不再
+// 因速度顶格而一闪而过。故意不按多边形周长折算（小色块会一闪而过）。
+export const FILL_FADE_SECONDS = 0.2;
 
-// 笔画的播放时长长度：填色笔画 = 固定淡入时长（见 FILL_PLAY_LENGTH），普通
-// 笔画 = 弧长（新格式优先用转换器预计算的 d 总长 stroke.length，曲线弧长比折线
-// 弦长更接近真实手感；缺省回退 points 折线弧长）。进度映射/步长计算统一走这里。
-export function getStrokePlayLength(stroke: Stroke): number {
-  if (isPatternFillStroke(stroke)) return FILL_PLAY_LENGTH;
+// 单条笔画的"线条弧长"（不含填色时长）。用来算基础速度：只按线条总弧长自适应，
+// 不含填色播放时长，避免"填色时长依赖 baseSpeed、baseSpeed 又依赖填色时长"的循环。
+export function getLineLength(stroke: Stroke): number {
+  if (isPatternFillStroke(stroke)) return 0;
   if (typeof stroke.length === 'number' && stroke.length > 0) return stroke.length;
   return calculateStrokeLengths(stroke.points).totalLength;
+}
+
+// 填色笔画的播放长度（单位同线条弧长）= 固定过渡秒数 × 基础速度（见 FILL_FADE_SECONDS）。
+export function getFillPlayLength(stroke: Stroke, baseSpeed: number): number {
+  if (!isPatternFillStroke(stroke)) return 0;
+  return FILL_FADE_SECONDS * (baseSpeed || MIN_BASE_PLAY_SPEED);
+}
+
+// 笔画的播放时长长度（静态口径，不含填色过渡时长）：填色记 0（其过渡时长是
+// 动态的、依赖 baseSpeed，进度映射走 getFillPlayLength/getStepLength），普通笔画
+// = 弧长（新格式优先用转换器预计算的 d 总长 stroke.length，曲线弧长比折线弦长
+// 更接近真实手感；缺省回退 points 折线弧长）。
+export function getStrokePlayLength(stroke: Stroke): number {
+  if (isPatternFillStroke(stroke)) return 0;
+  if (typeof stroke.length === 'number' && stroke.length > 0) return stroke.length;
+  return calculateStrokeLengths(stroke.points).totalLength;
+}
+
+// 一个步骤的"播放长度"：线条弧长 + 填色过渡时长（每条 = FILL_FADE_SECONDS*baseSpeed）。
+// 播放推进、步长、进度映射统一用这个（含填色时长）；baseSpeed 仅由线条弧长决定。
+export function getStepLength(strokes: Stroke[], baseSpeed: number): number {
+  let total = 0;
+  for (const s of strokes) total += isPatternFillStroke(s) ? getFillPlayLength(s, baseSpeed) : getStrokePlayLength(s);
+  return total;
 }
 
 // 画一个填色笔画：viewBox 坐标系，调用方已 apply viewBox 变换。
@@ -707,8 +731,11 @@ export interface RenderLayersArgs {
   stepProgress: number;
   showOutline: boolean;
   // 是否播放填色步骤（涂色本数据里的封闭多边形）。只控制"渲染"：填色步骤占固定
-  // 淡入时长（FILL_PLAY_LENGTH），关掉时它们被跳过且整块不画；开着时淡入渐显。
+  // 过渡时长（FILL_FADE_SECONDS * baseSpeed），关掉时它们被跳过且整块不画；开着时扫光渐显。
   playFills: boolean;
+  // 播放基础速度（单位/秒，仅由线条弧长自适应得到）：用于把填色固定过渡秒数折算成
+  // 播放长度（FILL_FADE_SECONDS * baseSpeed），让各密度素材的填色过渡时长一致。
+  baseSpeed: number;
   userActions: UserAction[];
   currentStroke: UserStroke | null;
   /** 当前笔画的生长进度 0~1（回放时 <1 按弧长截断生长；默认 1 = 完整一笔） */
@@ -1568,7 +1595,8 @@ function renderCurrentStep(
   drawing: Drawing,
   currentStep: number,
   stepProgress: number,
-  playFills: boolean
+  playFills: boolean,
+  baseSpeed: number
 ): void {
   const currentStepData = drawing.steps[currentStep];
   if (!currentStepData || currentStepData.strokes.length === 0) return;
@@ -1588,17 +1616,18 @@ function renderCurrentStep(
       renderStroke(ctx, stroke, 1, '#000', false);
     }
   } else {
-    // 基于笔画总长度做进度映射
+    // 基于笔画总长度做进度映射：线条 = 弧长，填色 = FILL_FADE_SECONDS * baseSpeed
+    //（固定过渡秒数，见 getFillPlayLength）。
     const strokeLengths: number[] = [];
     let totalLength = 0;
     for (const stroke of strokes) {
-      const len = getStrokePlayLength(stroke);
+      const len = isPatternFillStroke(stroke) ? getFillPlayLength(stroke, baseSpeed) : getStrokePlayLength(stroke);
       strokeLengths.push(len);
       totalLength += len;
     }
 
     if (totalLength === 0) {
-      // 总长度为 0，按笔画数量分配进度
+      // 总长度为 0（无线条且无填色，baseSpeed 兜底使填色通常非 0），按笔画数量分配进度
       const strokesProgress = stepProgress * strokes.length;
       const completedStrokes = Math.floor(strokesProgress);
       const currentStrokeProgress = strokesProgress - completedStrokes;
@@ -1614,7 +1643,7 @@ function renderCurrentStep(
       if (completedStrokes < strokes.length) {
         const current = strokes[completedStrokes];
         if (isPatternFillStroke(current)) {
-          if (playFills) renderPatternFillStrokeWithOpacity(ctx, current);
+          if (playFills) renderPatternFillStrokeWithSweep(ctx, current, currentStrokeProgress);
         } else {
           renderStroke(ctx, current, currentStrokeProgress, PLAY_STROKE_COLOR, true);
         }
@@ -1648,9 +1677,9 @@ function renderCurrentStep(
       if (completedStrokes < strokes.length) {
         const current = strokes[completedStrokes];
         if (isPatternFillStroke(current)) {
-          // 填色笔画占固定时长（FILL_PLAY_LENGTH），currentStrokeProgress 在其窗口内
-          // 0→1，作扫光揭示进度（自上而下擦入，更像"逐渐填满"）。窗口起点对齐弧长
-          // 位置 accumulatedLength。
+          // 填色占固定过渡时长（FILL_FADE_SECONDS * baseSpeed），currentStrokeProgress
+          // 在其窗口内 0→1，作扫光揭示进度（自上而下擦入）。窗口起点对齐弧长位置
+          // accumulatedLength。
           if (playFills) renderPatternFillStrokeWithSweep(ctx, current, currentStrokeProgress);
         } else {
           renderStroke(ctx, current, currentStrokeProgress, PLAY_STROKE_COLOR, true);
@@ -1675,7 +1704,7 @@ export function renderLayers(
   state: LayerState | null,
   args: RenderLayersArgs
 ): LayerState | null {
-  const { drawing, currentStep, stepProgress, showOutline, playFills, userActions, currentStroke, currentStrokeProgress } = args;
+  const { drawing, currentStep, stepProgress, showOutline, playFills, baseSpeed, userActions, currentStroke, currentStrokeProgress } = args;
   if (!outlineCanvas || !historyCanvas || !brushCanvas) return state;
 
   const dpr = window.devicePixelRatio || 1;
@@ -1809,7 +1838,7 @@ export function renderLayers(
   }
 
   // 当前步骤的动画部分（在视图变换之上再叠加 viewBox 变换）
-  renderCurrentStep(ctx, state.size, drawing, currentStep, stepProgress, playFills);
+  renderCurrentStep(ctx, state.size, drawing, currentStep, stepProgress, playFills, baseSpeed);
 
   // ---- history 层：用户手绘笔画走离屏缓存，叠加视图变换 ----
   historyCtx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1840,7 +1869,8 @@ export function exportLayersToDataURL(
   drawing: Drawing,
   currentStep: number,
   stepProgress: number,
-  playFills: boolean
+  playFills: boolean,
+  baseSpeed: number
 ): string | null {
   if (!state) return null;
   const { cssW, cssH, dpr } = state.size;
@@ -1867,7 +1897,7 @@ export function exportLayersToDataURL(
   // 当前步骤动画部分（viewBox 变换，dpr 缩放）。doneCache/outlineCache 已含当前 playFills，
   // 这里只为"当前步动画"传入 playFills，保证导出与屏幕所见一致。
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  renderCurrentStep(ctx, state.size, drawing, currentStep, stepProgress, playFills);
+  renderCurrentStep(ctx, state.size, drawing, currentStep, stepProgress, playFills, baseSpeed);
 
   return out.toDataURL('image/png');
 }
