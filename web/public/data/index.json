@@ -407,267 +407,36 @@
       "id": "painting/Q版人物头像",
       "name": "Q版人物头像",
       "emoji": "",
-      "count": 1,
+      "count": 151,
       "dir": "painting/Q版人物头像"
-    },
-    {
-      "id": "painting/乌龟",
-      "name": "乌龟",
-      "emoji": "",
-      "count": 6,
-      "dir": "painting/乌龟"
-    },
-    {
-      "id": "painting/仓鼠",
-      "name": "仓鼠",
-      "emoji": "",
-      "count": 6,
-      "dir": "painting/仓鼠"
-    },
-    {
-      "id": "painting/企鹅",
-      "name": "企鹅",
-      "emoji": "",
-      "count": 6,
-      "dir": "painting/企鹅"
-    },
-    {
-      "id": "painting/兔子",
-      "name": "兔子",
-      "emoji": "",
-      "count": 6,
-      "dir": "painting/兔子"
     },
     {
       "id": "painting/动物乐园",
       "name": "动物乐园",
       "emoji": "",
-      "count": 1,
+      "count": 133,
       "dir": "painting/动物乐园"
-    },
-    {
-      "id": "painting/叶子",
-      "name": "叶子",
-      "emoji": "",
-      "count": 6,
-      "dir": "painting/叶子"
-    },
-    {
-      "id": "painting/唯美天空",
-      "name": "唯美天空",
-      "emoji": "",
-      "count": 18,
-      "dir": "painting/唯美天空"
-    },
-    {
-      "id": "painting/女孩头像",
-      "name": "女孩头像",
-      "emoji": "",
-      "count": 90,
-      "dir": "painting/女孩头像"
-    },
-    {
-      "id": "painting/小狗",
-      "name": "小狗",
-      "emoji": "",
-      "count": 18,
-      "dir": "painting/小狗"
-    },
-    {
-      "id": "painting/小猪",
-      "name": "小猪",
-      "emoji": "",
-      "count": 6,
-      "dir": "painting/小猪"
-    },
-    {
-      "id": "painting/小猫",
-      "name": "小猫",
-      "emoji": "",
-      "count": 12,
-      "dir": "painting/小猫"
-    },
-    {
-      "id": "painting/小羊",
-      "name": "小羊",
-      "emoji": "",
-      "count": 6,
-      "dir": "painting/小羊"
-    },
-    {
-      "id": "painting/小蛇",
-      "name": "小蛇",
-      "emoji": "",
-      "count": 6,
-      "dir": "painting/小蛇"
-    },
-    {
-      "id": "painting/小象",
-      "name": "小象",
-      "emoji": "",
-      "count": 6,
-      "dir": "painting/小象"
-    },
-    {
-      "id": "painting/小鱼",
-      "name": "小鱼",
-      "emoji": "",
-      "count": 6,
-      "dir": "painting/小鱼"
-    },
-    {
-      "id": "painting/小鸟",
-      "name": "小鸟",
-      "emoji": "",
-      "count": 6,
-      "dir": "painting/小鸟"
-    },
-    {
-      "id": "painting/山景",
-      "name": "山景",
-      "emoji": "",
-      "count": 24,
-      "dir": "painting/山景"
-    },
-    {
-      "id": "painting/旷野",
-      "name": "旷野",
-      "emoji": "",
-      "count": 12,
-      "dir": "painting/旷野"
-    },
-    {
-      "id": "painting/朦胧月色",
-      "name": "朦胧月色",
-      "emoji": "",
-      "count": 12,
-      "dir": "painting/朦胧月色"
-    },
-    {
-      "id": "painting/松鼠",
-      "name": "松鼠",
-      "emoji": "",
-      "count": 6,
-      "dir": "painting/松鼠"
-    },
-    {
-      "id": "painting/梦幻花园",
-      "name": "梦幻花园",
-      "emoji": "",
-      "count": 24,
-      "dir": "painting/梦幻花园"
     },
     {
       "id": "painting/治愈系风景",
       "name": "治愈系风景",
       "emoji": "",
-      "count": 1,
+      "count": 121,
       "dir": "painting/治愈系风景"
-    },
-    {
-      "id": "painting/海景",
-      "name": "海景",
-      "emoji": "",
-      "count": 24,
-      "dir": "painting/海景"
-    },
-    {
-      "id": "painting/犀牛",
-      "name": "犀牛",
-      "emoji": "",
-      "count": 6,
-      "dir": "painting/犀牛"
-    },
-    {
-      "id": "painting/狐狸",
-      "name": "狐狸",
-      "emoji": "",
-      "count": 6,
-      "dir": "painting/狐狸"
     },
     {
       "id": "painting/甜品美食",
       "name": "甜品美食",
       "emoji": "",
-      "count": 1,
+      "count": 115,
       "dir": "painting/甜品美食"
-    },
-    {
-      "id": "painting/甜点",
-      "name": "甜点",
-      "emoji": "",
-      "count": 78,
-      "dir": "painting/甜点"
-    },
-    {
-      "id": "painting/男孩头像",
-      "name": "男孩头像",
-      "emoji": "",
-      "count": 60,
-      "dir": "painting/男孩头像"
-    },
-    {
-      "id": "painting/绚丽彩霞",
-      "name": "绚丽彩霞",
-      "emoji": "",
-      "count": 6,
-      "dir": "painting/绚丽彩霞"
-    },
-    {
-      "id": "painting/美食",
-      "name": "美食",
-      "emoji": "",
-      "count": 30,
-      "dir": "painting/美食"
     },
     {
       "id": "painting/花叶世界",
       "name": "花叶世界",
       "emoji": "",
-      "count": 1,
+      "count": 109,
       "dir": "painting/花叶世界"
-    },
-    {
-      "id": "painting/花朵",
-      "name": "花朵",
-      "emoji": "",
-      "count": 102,
-      "dir": "painting/花朵"
-    },
-    {
-      "id": "painting/蓝鲸",
-      "name": "蓝鲸",
-      "emoji": "",
-      "count": 6,
-      "dir": "painting/蓝鲸"
-    },
-    {
-      "id": "painting/蝴蝶",
-      "name": "蝴蝶",
-      "emoji": "",
-      "count": 6,
-      "dir": "painting/蝴蝶"
-    },
-    {
-      "id": "painting/青蛙",
-      "name": "青蛙",
-      "emoji": "",
-      "count": 6,
-      "dir": "painting/青蛙"
-    },
-    {
-      "id": "painting/饮料冰激凌",
-      "name": "饮料冰激凌",
-      "emoji": "",
-      "count": 6,
-      "dir": "painting/饮料冰激凌"
-    },
-    {
-      "id": "painting/鸭子",
-      "name": "鸭子",
-      "emoji": "",
-      "count": 6,
-      "dir": "painting/鸭子"
     },
     {
       "id": "plants",
