@@ -94,6 +94,26 @@ function lineTotalLength(steps) {
   return t;
 }
 
+// 把各步骤的 tip 生成抖音发布器的文字贴纸（stickersConfig.text，TextSticker[]）。
+// 文字贴纸没有时间轴，所有 tip 会作为若干条可编辑文字一起进发布器（用户可拖动/删除）。
+// 为避免全堆在中心点互相遮挡，按条数在中央竖向区间（y≈0.15~0.85）均布；不加"第N步"
+// 序号、不设数量上限。空 tip 跳过；一条时居中。
+function buildTipStickers(steps) {
+  const tips = [];
+  for (let i = 0; i < steps.length; i++) {
+    const tip = steps[i] && steps[i].tip;
+    if (typeof tip === 'string' && tip.trim()) tips.push(tip.trim());
+  }
+  const n = tips.length;
+  if (n === 0) return [];
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const y = n === 1 ? 0.5 : 0.15 + 0.7 * (i / (n - 1));
+    out.push({ text: tips[i], x: 0.5, y: Math.round(y * 100) / 100, fontSize: 24, color: '#ffffff' });
+  }
+  return out;
+}
+
 // 折线累计弧长数组（polylineCumLens）：lens[i] = 前 i 段总长，lens[0]=0
 function polylineCumLens(pts) {
   const lens = [0];
@@ -1402,7 +1422,7 @@ Page({
     }
     if (!videoPath) return null;
 
-    return {
+    const params = {
       videoPath,
       success: (cb) => {
         console.log('[publish] 发布成功', cb);
@@ -1417,6 +1437,11 @@ Page({
         console.log('[publish] complete', cb);
       }
     };
+    // 各步骤 tip 作为文字贴纸传给发布器（需抖音基础库 ≥2.65.0；无 tip 时不带该字段，
+    // 老版本/无提示的图案不受影响）。用户可在发布器里拖动/删除这些文字。
+    const tipStickers = buildTipStickers(this.data.drawing.steps);
+    if (tipStickers.length) params.stickersConfig = { text: tipStickers };
+    return params;
   },
 
   // 开始录制并等待其结束：录完 resolve 视频临时路径；取消/出错 reject。
