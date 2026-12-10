@@ -1585,7 +1585,8 @@ Page({
     ) + size * 1.6);
     const boxH = lineH * lines.length + size * 0.6;
     const boxX = (w - boxW) / 2;
-    const boxY = h - boxH - size * 0.8;
+    // 底部留白用画布高度比例（20%）：太高会盖住图案底部线条，太低又贴底被遮挡。
+    const boxY = h - boxH - h * 0.20;
     ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
     const r = boxH / 2;
     ctx.beginPath();

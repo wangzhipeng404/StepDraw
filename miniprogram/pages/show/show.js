@@ -1362,7 +1362,8 @@ Page({
     ) + size * 1.6);
     const boxH = lineH * lines.length + size * 0.6;
     const boxX = (w - boxW) / 2;
-    const boxY = h - boxH - size * 0.8;
+    // 底部留白 size*0.4（原 size*0.8）：略下移，让字幕落到图案最低线条之下、不压线
+    const boxY = h - boxH - size * 0.4;
     ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
     const r = boxH / 2;
     ctx.beginPath();
