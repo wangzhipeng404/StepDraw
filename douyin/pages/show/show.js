@@ -137,6 +137,67 @@ function renderPatternFillStrokeWithProgress(ctx, stroke, progress) {
   ctx.restore();
 }
 
+// hex 颜色 → [r,g,b]；非 hex 返回 null（供扫光遮罩构造同色透明端）。
+function hexToRgb(color) {
+  const c = String(color).trim();
+  if (c[0] !== '#') return null;
+  let h = c.slice(1);
+  if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+  if (h.length !== 6) return null;
+  const n = parseInt(h, 16);
+  if (Number.isNaN(n)) return null;
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+// 填色"扫光"揭示（与 web 端 renderPatternFillStrokeWithSweep 同口径）：progress<1 时
+// 先 clip 到填充路径，再在包围盒上画自上而下软边竖向渐变作 alpha 遮罩。
+function renderPatternFillStrokeWithSweep(ctx, stroke, progress) {
+  if (progress >= 1) { renderPatternFillStrokeWithOpacity(ctx, stroke); return; }
+  if (progress <= 0) return;
+  const color = stroke.fill || stroke.color;
+  if (!color || color === 'none') return;
+  const pts = Array.isArray(stroke.points) ? stroke.points : null;
+  const rgb = hexToRgb(color);
+  if (!pts || pts.length < 2 || !rgb) { renderPatternFillStrokeWithProgress(ctx, stroke, progress); return; }
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    if (pts[i][0] < minX) minX = pts[i][0];
+    if (pts[i][0] > maxX) maxX = pts[i][0];
+    if (pts[i][1] < minY) minY = pts[i][1];
+    if (pts[i][1] > maxY) maxY = pts[i][1];
+  }
+  const top = minY, height = Math.max(1, maxY - minY);
+  const front = top + progress * height;
+  const band = Math.max(1, height * 0.6);
+  const opacity = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
+  const r = rgb[0], g = rgb[1], b = rgb[2];
+  ctx.save();
+  ctx.globalAlpha = opacity;
+  let path = null;
+  try { path = getStrokePath(ctx, stroke); } catch (e) { path = null; }
+  ctx.save();
+  if (path) {
+    try { ctx.clip(path, stroke.fillRule === 'evenodd' ? 'evenodd' : 'nonzero'); }
+    catch (e) { path = null; }
+  }
+  if (!path) {
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.closePath();
+    ctx.clip();
+  }
+  let grad = null;
+  try { grad = ctx.createLinearGradient(0, front - band, 0, front); } catch (e) { grad = null; }
+  if (!grad) { ctx.restore(); ctx.restore(); renderPatternFillStrokeWithProgress(ctx, stroke, progress); return; }
+  grad.addColorStop(0, 'rgba(' + r + ',' + g + ',' + b + ',1)');
+  grad.addColorStop(1, 'rgba(' + r + ',' + g + ',' + b + ',0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(minX - 1, top - 1, (maxX - minX) + 2, height + 2);
+  ctx.restore();
+  ctx.restore();
+}
+
 // 一笔一笔 StepDraw - 小程序展示模式页
 // 入口一：长按分类卡片（?id=xxx），进入即自动播放绘制动画
 // 入口二：详情页"放映"按钮，globalData.replayPayload 携带 {drawing, userActions, id}，
@@ -864,10 +925,10 @@ Page({
     // 填色步骤：整块填色、不描边（不随 progress 生长）。playFills 关时整步不画。
     // 抖音图案是直绘（不走离屏缓存），本分支覆盖 drawOutlineLayer 的三处直绘循环
     // （轮廓@15% / 已完成步骤 / 当前步动画）以及录制路径。
-    // 淡入：当前正在动画的填色块用其时隙 progress 由浅变深（进度<1 时）；已完成/
-    // 轮廓（progress=1）走整块，行为不变。
+    // 扫光揭示：当前正在动画的填色块用其时隙 progress 自上而下擦入（进度<1 时）；
+    // 已完成/轮廓（progress=1）走整块，行为不变。
     if (isPatternFillStroke(stroke)) {
-      if (this.data.playFills) renderPatternFillStrokeWithProgress(ctx, stroke, progress);
+      if (this.data.playFills) renderPatternFillStrokeWithSweep(ctx, stroke, progress);
       return;
     }
 

@@ -307,6 +307,63 @@ function renderPatternFillStrokeWithProgress(
   ctx.restore();
 }
 
+// hex 颜色 → [r,g,b]；非 hex（rgba()/命名色等）返回 null，供扫光遮罩构造同色透明端。
+function hexToRgb(color: string): [number, number, number] | null {
+  const c = color.trim();
+  if (c[0] !== '#') return null;
+  let h = c.slice(1);
+  if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+  if (h.length !== 6) return null;
+  const n = parseInt(h, 16);
+  if (Number.isNaN(n)) return null;
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+// 填色笔画的"扫光"揭示：progress<1 时先 clip 到填充路径（Path2D 带 fillRule 正确
+// 挖洞，或 points 多边形），再在包围盒上画一条自上而下的软边竖向渐变作 alpha 遮罩，
+// 让不透明区从顶部向下扫入（比整体淡入更像"逐渐填满"）。progress=1 走整块。
+// 非 hex 颜色无法构造同色透明端，回退到淡入（WithProgress）保证不丢动画。
+function renderPatternFillStrokeWithSweep(
+  ctx: CanvasRenderingContext2D,
+  stroke: Stroke,
+  progress: number
+): void {
+  if (progress >= 1) { renderPatternFillStrokeWithOpacity(ctx, stroke); return; }
+  if (progress <= 0) return;
+  const color = stroke.fill || stroke.color;
+  if (!color || color === 'none') return;
+  const pts = Array.isArray(stroke.points) ? stroke.points : null;
+  const rgb = hexToRgb(color);
+  if (!pts || pts.length < 2 || !rgb) { renderPatternFillStrokeWithProgress(ctx, stroke, progress); return; }
+  // 包围盒（viewBox 坐标）；新格式 points 是 d 的高密度采样，包围盒足够准
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const p of pts) { if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0]; if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1]; }
+  const top = minY, height = Math.max(1, maxY - minY);
+  const front = top + progress * height;          // 不透明前沿（自上而下）
+  const band = Math.max(1, height * 0.6);         // 软边带高度
+  const opacity = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
+  const [r, g, b] = rgb;
+  ctx.save();
+  ctx.globalAlpha = opacity;
+  const path = getStrokePath(stroke);
+  ctx.save();
+  if (path) ctx.clip(path, stroke.fillRule === 'evenodd' ? 'evenodd' : 'nonzero');
+  else {
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.closePath();
+    ctx.clip();
+  }
+  const grad = ctx.createLinearGradient(0, front - band, 0, front);
+  grad.addColorStop(0, `rgba(${r},${g},${b},1)`);
+  grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
+  ctx.fillStyle = grad;
+  ctx.fillRect(minX - 1, top - 1, (maxX - minX) + 2, height + 2);
+  ctx.restore();
+  ctx.restore();
+}
+
 /**
  * 渲染单个笔画到 Canvas（viewBox 坐标系，调用方已 apply viewBox 变换）
  *
@@ -1592,8 +1649,9 @@ function renderCurrentStep(
         const current = strokes[completedStrokes];
         if (isPatternFillStroke(current)) {
           // 填色笔画占固定时长（FILL_PLAY_LENGTH），currentStrokeProgress 在其窗口内
-          // 0→1，直接当淡入因子用（由浅变深）。窗口起点对齐弧长位置 accumulatedLength。
-          if (playFills) renderPatternFillStrokeWithProgress(ctx, current, currentStrokeProgress);
+          // 0→1，作扫光揭示进度（自上而下擦入，更像"逐渐填满"）。窗口起点对齐弧长
+          // 位置 accumulatedLength。
+          if (playFills) renderPatternFillStrokeWithSweep(ctx, current, currentStrokeProgress);
         } else {
           renderStroke(ctx, current, currentStrokeProgress, PLAY_STROKE_COLOR, true);
         }

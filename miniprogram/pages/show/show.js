@@ -23,9 +23,21 @@ function isPatternFillStroke(stroke) {
 }
 
 // 填色笔画的播放"长度"（单位同线条弧长）：固定常数，让每个填色块获得一段非零
-// 时长做淡入过渡，而非零时长瞬间出现。取值让 1× 档下淡入约 0.1~0.24s。与 web 端
+// 时长做过渡动画，而非零时长瞬间出现。取值让 1× 档下过渡约 0.1~0.24s。与 web 端
 // FILL_PLAY_LENGTH 同值同口径（三端一致）。故意不按多边形周长折算——小色块会一闪而过。
 const FILL_PLAY_LENGTH = 24;
+
+// hex 颜色 → [r,g,b]；非 hex（rgba()/命名色等）返回 null（供扫光遮罩构造同色透明端）。
+function hexToRgb(color) {
+  const c = String(color).trim();
+  if (c[0] !== '#') return null;
+  let h = c.slice(1);
+  if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+  if (h.length !== 6) return null;
+  const n = parseInt(h, 16);
+  if (Number.isNaN(n)) return null;
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
 
 function getStrokePlayLength(stroke) {
   if (stroke.hidden) return 0; // 隐藏笔画不占播放时间（填色块也在此归零）
@@ -336,8 +348,8 @@ Page({
         const s = strokes[i];
         const p = progresses[i];
         if (isPatternFillStroke(s)) {
-          // 填色占固定时长，p 在其窗口内 0→1，直接当淡入因子（由浅变深）
-          this.drawStroke(ctx, s, p, '#000', false, t.scale);
+          // 填色占固定时长，p 在其窗口内 0→1，作扫光揭示进度（自上而下擦入）
+          if (this.data.playFills) this._fillPatternSweep(ctx, s, p);
           continue;
         }
         if (p <= 0) continue;
@@ -465,6 +477,57 @@ Page({
       if (path) fillStrokePath(ctx, path, stroke.fillRule);
       else if (pts.length >= 3) ctx.fill();
     } catch (e) { /* ignore */ }
+    ctx.restore();
+  },
+
+  // 填色"扫光"揭示（与 web 端 renderPatternFillStrokeWithSweep 同口径）：progress<1 时
+  // 先 clip 到填充路径，再在包围盒上画自上而下的软边竖向渐变作 alpha 遮罩，让不透明
+  // 区从顶部向下扫入。progress=1 走整块 _fillPattern。非 hex/无 points 时回退 _fillPattern。
+  _fillPatternSweep(ctx, stroke, progress) {
+    const p = typeof progress === 'number' ? progress : 1;
+    if (p >= 1) { this._fillPattern(ctx, stroke, 1); return; }
+    if (p <= 0) return;
+    const color = stroke.fill || stroke.color;
+    if (!color || color === 'none') return;
+    const pts = stroke.points || [];
+    const rgb = hexToRgb(color);
+    if (pts.length < 2 || !rgb) { this._fillPattern(ctx, stroke, p); return; }
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      if (pts[i][0] < minX) minX = pts[i][0];
+      if (pts[i][0] > maxX) maxX = pts[i][0];
+      if (pts[i][1] < minY) minY = pts[i][1];
+      if (pts[i][1] > maxY) maxY = pts[i][1];
+    }
+    const top = minY, height = Math.max(1, maxY - minY);
+    const front = top + p * height;
+    const band = Math.max(1, height * 0.6);
+    const op = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
+    const r = rgb[0], g = rgb[1], b = rgb[2];
+    ctx.save();
+    ctx.globalAlpha = op;
+    let path = null;
+    try { path = getStrokePath(ctx, stroke); } catch (e) { path = null; }
+    ctx.save();
+    if (path) {
+      try { ctx.clip(path, stroke.fillRule === 'evenodd' ? 'evenodd' : 'nonzero'); }
+      catch (e) { path = null; }
+    }
+    if (!path) {
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+      ctx.closePath();
+      ctx.clip();
+    }
+    let grad = null;
+    try { grad = ctx.createLinearGradient(0, front - band, 0, front); } catch (e) { grad = null; }
+    if (!grad) { ctx.restore(); ctx.restore(); this._fillPattern(ctx, stroke, p); return; }
+    grad.addColorStop(0, 'rgba(' + r + ',' + g + ',' + b + ',1)');
+    grad.addColorStop(1, 'rgba(' + r + ',' + g + ',' + b + ',0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(minX - 1, top - 1, (maxX - minX) + 2, height + 2);
+    ctx.restore();
     ctx.restore();
   },
 
@@ -1286,8 +1349,8 @@ Page({
           const s = strokes[i];
           const p = progresses[i];
           if (isPatternFillStroke(s)) {
-            // 填色占固定时长，p 在其窗口内 0→1，直接当淡入因子（与播放画面同口径）
-            this.drawStroke(ctx, s, p, '#000', false, t.scale);
+            // 填色占固定时长，p 在其窗口内 0→1，作扫光揭示进度（与播放画面同口径）
+            if (this.data.playFills) this._fillPatternSweep(ctx, s, p);
             continue;
           }
           if (p <= 0) continue;
