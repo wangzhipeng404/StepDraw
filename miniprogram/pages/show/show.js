@@ -161,6 +161,9 @@ Page({
     canvasH: 0,
     showOutline: false,
     playFills: true,
+    // 填充渐变（扫光揭示）开关：开=填色块自上而下渐显；关=到达即整块直接填充。
+    // 默认开。不影响播放时长口径，只改当前步的过渡渲染。
+    fillSweep: true,
     recShowTip: true,
     hasUserStrokes: false,
     phaseText: '',
@@ -407,8 +410,11 @@ Page({
         const s = strokes[i];
         const p = progresses[i];
         if (isPatternFillStroke(s)) {
-          // 填色占按高度折算的时长，p 在其窗口内 0→1，作扫光揭示进度（自上而下擦入）
-          if (this.data.playFills) this._fillPatternSweep(ctx, s, p);
+          // 填色占按高度折算的时长，p 在其窗口内 0→1。渐变开=扫光揭示；关=到达即整块。
+          if (this.data.playFills) {
+            if (this.data.fillSweep) this._fillPatternSweep(ctx, s, p);
+            else if (p > 0) this._fillPattern(ctx, s, 1);
+          }
           continue;
         }
         if (p <= 0) continue;
@@ -940,6 +946,12 @@ Page({
     this.setData({ recShowTip: !this.data.recShowTip });
   },
 
+  // 填充渐变开关（左下角"G"按钮）：只改渲染路径（sweep vs 整块），
+  // 播放时长口径不变，录制中每帧读，实时生效。
+  onToggleFillSweep() {
+    this.setData({ fillSweep: !this.data.fillSweep });
+  },
+
   onCanvasLongPress() {
     if (this._recording || this._recordStarting) { this._stopRecording(true); return; }
     this.setData({ showRecordBtn: true, showSortBtn: true });
@@ -1413,8 +1425,11 @@ Page({
           const s = strokes[i];
           const p = progresses[i];
           if (isPatternFillStroke(s)) {
-            // 填色占固定时长，p 在其窗口内 0→1，作扫光揭示进度（与播放画面同口径）
-            if (this.data.playFills) this._fillPatternSweep(ctx, s, p);
+            // 与播放画面同口径：渐变开=扫光揭示；关=到达即整块直接填充
+            if (this.data.playFills) {
+              if (this.data.fillSweep) this._fillPatternSweep(ctx, s, p);
+              else if (p > 0) this._fillPattern(ctx, s, 1);
+            }
             continue;
           }
           if (p <= 0) continue;
