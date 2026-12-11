@@ -1,5 +1,5 @@
 // 临时自测：合成一张"白底黑线"图，验证 imageProcessor 能提取出分步线条。
-const { processLineArt } = require('../utils/imageProcessor.js');
+const { processLineArt } = require('../workers/imageProcessor.lineart.js');
 
 const W = 300, H = 300;
 const data = new Uint8ClampedArray(W * H * 4);

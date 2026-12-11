@@ -18,7 +18,7 @@
 // ============================================================================
 const path = require('path');
 const cp = require('child_process');
-const { processLineArt } = require('../utils/imageProcessor.js');
+const { processLineArt } = require('../workers/imageProcessor.lineart.js');
 
 // ---------- pixel helpers (white bg, black shapes) ----------
 function makeImg(w, h) {

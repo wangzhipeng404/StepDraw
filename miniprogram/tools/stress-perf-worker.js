@@ -1,7 +1,7 @@
 'use strict';
 // Worker: builds the busy 600x600 image and times processLineArt, prints one JSON line.
 // Run by stress-imageProcessor.js inside a child process so a hang can be killed.
-const { processLineArt } = require('../utils/imageProcessor.js');
+const { processLineArt } = require('../workers/imageProcessor.lineart.js');
 
 const W = 600, H = 600;
 const data = new Uint8ClampedArray(W * H * 4);

@@ -14,6 +14,7 @@
     "navigationBarTitleText": "一笔一笔 StepDraw",
     "navigationBarTextStyle": "black"
   },
+  "workers": "workers",
   "style": "v2",
   "sitemapLocation": "sitemap.json"
 }

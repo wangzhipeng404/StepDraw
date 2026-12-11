@@ -14,5 +14,6 @@
     "navigationBarTitleText": "一笔一笔 StepDraw",
     "navigationBarTextStyle": "black",
     "backgroundColor": "#fafafa"
-  }
+  },
+  "workers": "workers"
 }
