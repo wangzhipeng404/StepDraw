@@ -42,6 +42,10 @@
     <view class="tip-fab {{recShowTip ? 'active' : ''}}" bindtap="onToggleRecShowTip" hover-class="speed-fab-hover">
       <text class="tip-fab-text">A</text>
     </view>
+    <!-- 填充渐变开关：开=填色块自上而下扫光渐显（"G"高亮）；关=到达即整块直接填充（同微信端） -->
+    <view class="sweep-fab {{fillSweep ? 'active' : ''}}" bindtap="onToggleFillSweep" hover-class="speed-fab-hover">
+      <text class="sweep-fab-text">G</text>
+    </view>
   </view>
 
   <!-- 右下角排序悬浮按钮：常驻显示，位于录制按钮上方；点它弹出步骤/笔画排序弹窗 -->

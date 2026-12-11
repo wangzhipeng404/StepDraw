@@ -272,6 +272,9 @@ Page({
     // 是否播放填色步骤（涂色本数据里 width:0 的封闭多边形）。默认开启：
     // 开启时按多边形整块填色；关闭时填色步骤整步跳过（不占时长、不出现）。
     playFills: true,
+    // 填充渐变（扫光揭示）开关：开=填色块自上而下渐显；关=到达即整块直接填充。
+    // 默认开。不影响播放时长口径，只改当前步的过渡渲染（同微信端）。
+    fillSweep: true,
     // 录制时是否在视频底部中间烧入步骤字幕（当前步骤 tip；用户回放阶段显示"你的作品"）。
     // 默认开启。只影响录制烧帧，不影响页面可见播放的 tip 覆盖层。录制中可实时切换。
     recShowTip: true,
@@ -473,6 +476,12 @@ Page({
   // 不做录制拦截——录制中每帧读 this.data.recShowTip，切换即时生效（同微信端）。
   onToggleRecShowTip() {
     this.setData({ recShowTip: !this.data.recShowTip });
+  },
+
+  // 填充渐变开关（左下角"G"按钮）：只改渲染路径（sweep vs 整块），
+  // 播放时长口径不变，录制中每帧读，实时生效（同微信端）。
+  onToggleFillSweep() {
+    this.setData({ fillSweep: !this.data.fillSweep });
   },
 
   /* ==================== 步骤/笔画排序编辑（移植自微信 show 页，无框选） ====================
@@ -1022,10 +1031,13 @@ Page({
     // 填色步骤：整块填色、不描边（不随 progress 生长）。playFills 关时整步不画。
     // 抖音图案是直绘（不走离屏缓存），本分支覆盖 drawOutlineLayer 的三处直绘循环
     // （轮廓@15% / 已完成步骤 / 当前步动画）以及录制路径。
-    // 扫光揭示：当前正在动画的填色块用其时隙 progress 自上而下擦入（进度<1 时）；
-    // 已完成/轮廓（progress=1）走整块，行为不变。
+    // 扫光揭示：渐变开关开时，当前正在动画的填色块用其时隙 progress 自上而下擦入
+    // （进度<1 时）；开关关=到达即整块直填。已完成/轮廓（progress=1）始终整块。
     if (isPatternFillStroke(stroke)) {
-      if (this.data.playFills) renderPatternFillStrokeWithSweep(ctx, stroke, progress);
+      if (this.data.playFills) {
+        if (this.data.fillSweep) renderPatternFillStrokeWithSweep(ctx, stroke, progress);
+        else if (progress > 0) renderPatternFillStrokeWithOpacity(ctx, stroke);
+      }
       return;
     }
 
