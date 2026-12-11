@@ -44,37 +44,14 @@ function run(data, width, height) {
   return convertImageData(rgba, width, height);
 }
 
-// [临时诊断] 统计 worker 实际收到的 buffer 像素，和主线程 [图转诊断] 对比：
-// 若主线程 whiteFrac 正常而这里 recv whiteFrac≈1.000，说明 postMessage 传输把像素弄白了。
-function recvDbg(raw, width, height) {
-  try {
-    const a = raw instanceof Uint8Array || raw instanceof Uint8ClampedArray
-      ? raw : new Uint8ClampedArray(raw);
-    const n = Math.min(a.length >> 2, (width || 0) * (height || 0));
-    let mn = 255, mx = 0, white = 0, sum = 0;
-    for (let i = 0; i < n; i++) {
-      const p = i * 4, v = Math.min(a[p], a[p + 1], a[p + 2]);
-      if (v < mn) mn = v; if (v > mx) mx = v;
-      if (v >= 240) white++;
-      sum += a[p] + a[p + 1] + a[p + 2];
-    }
-    return ' recv:' + a.length + 'B min=' + mn + ' max=' + mx
-      + ' mean=' + (n ? Math.round(sum / (n * 3)) : 0)
-      + ' whiteFrac=' + (n ? (white / n).toFixed(3) : 0);
-  } catch (e) {
-    return ' recvERR:' + (e && e.message);
-  }
-}
-
 if (typeof worker !== 'undefined' && worker && typeof worker.onMessage === 'function') {
   worker.onMessage(function (event) {
     const data = event && (event.data || event);
-    const dbg = recvDbg(data.data, data.width, data.height);
     try {
       const result = run(data.data, data.width, data.height);
       worker.postMessage({ type: 'success', result: result });
     } catch (error) {
-      worker.postMessage({ type: 'error', message: ((error && error.message) || '转换失败') + dbg });
+      worker.postMessage({ type: 'error', message: (error && error.message) || '转换失败' });
     }
   });
 }
