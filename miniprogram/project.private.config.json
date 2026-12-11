@@ -21,7 +21,8 @@
     "compileHotReLoad": true,
     "useGlassEaselForWxml": false,
     "checkInvalidKey": true,
-    "ignoreDevUnusedFiles": true,
+    "ignoreDevUnusedFiles": false,
+    "ignoreUploadUnusedFiles": false,
     "bigPackageSizeSupport": false,
     "useIsolateContext": true
   }

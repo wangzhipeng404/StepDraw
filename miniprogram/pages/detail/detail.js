@@ -419,7 +419,7 @@ Page({
     });
   },
 
-  // 把像素交给 worker 转换（worker 线程计算，不阻塞主线程；老基础库回退主线程）。
+  // 把像素交给 worker 转换（worker 线程计算，不阻塞主线程）。
   _runImageConvert(buffer, w, h, srcName) {
     convertImage(buffer, w, h).then((res) => {
       wx.hideLoading();
@@ -448,7 +448,7 @@ Page({
       wx.hideLoading();
       this.setData({ converting: false });
       console.error('图片转换失败:', err);
-      wx.showToast({ title: '图片转换失败，请换一张图试试', icon: 'none' });
+      wx.showToast({ title: (err && err.message) || '图片转换失败，请换一张图试试', icon: 'none' });
     });
   },
 

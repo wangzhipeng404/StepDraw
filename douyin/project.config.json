@@ -7,6 +7,8 @@
     "minifyTtml": true,
     "urlCheck": true,
     "autoAudits": false,
+    "ignoreDevUnusedFiles": false,
+    "ignoreUploadUnusedFiles": false,
     "babelSetting": {
       "ignore": [],
       "disablePlugins": [],

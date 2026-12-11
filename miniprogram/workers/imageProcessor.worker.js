@@ -13,11 +13,13 @@
 //   Worker 是独立沙箱，require 只能引用 workers 目录内部（及子目录）的文件。
 //   所以本文件用到的两个管线 core / lineart 都放在 workers 内、用 './' 相对路径引用，
 //   不能 require 到 ../utils 之类的目录外文件（那样沙箱里加载不到）。
-//   且 app.json 必须声明 "workers": "workers"，否则运行时 createWorker 报 does not exists。
+//   app.json 必须声明 "workers": "workers"；且项目配置必须关闭“过滤无依赖文件”
+//   （ignoreDevUnusedFiles / ignoreUploadUnusedFiles），否则本文件会被裁掉，
+//   运行时 createWorker 报 does not exists。
 //
-// 本文件末尾有 module.exports 且 onMessage 用 typeof 包一层：utils/imageConvert.js
-// 会在主线程 require 本文件复用 run（老基础库不支持 worker 时兜底），onMessage 注册
-// 加 typeof 判断保证主线程 require 时无副作用、不重复注册。
+// 本文件只运行在 worker 线程：消息 API 用全局 worker 对象（主线程侧实例的对端，
+// 即 worker.onMessage / worker.postMessage）。顶层带 typeof 判断，非 worker 环境
+// （如被主线程意外加载）不会注册监听，也无副作用。
 
 const { convertImageData, detectLineArt, downscaleRgba } = require('./imageProcessor.core');
 const { processLineArt } = require('./imageProcessor.lineart');
@@ -41,18 +43,14 @@ function run(data, width, height) {
   return convertImageData(rgba, width, height);
 }
 
-// 仅在 worker 环境注册监听（主线程 require 时 onMessage 未定义，自动跳过，无副作用）
-if (typeof onMessage === 'function') {
-  onMessage(function (event) {
+if (typeof worker !== 'undefined' && worker && typeof worker.onMessage === 'function') {
+  worker.onMessage(function (event) {
     const data = event && (event.data || event);
     try {
       const result = run(data.data, data.width, data.height);
-      postMessage({ type: 'success', result: result });
+      worker.postMessage({ type: 'success', result: result });
     } catch (error) {
-      postMessage({ type: 'error', message: (error && error.message) || '转换失败' });
+      worker.postMessage({ type: 'error', message: (error && error.message) || '转换失败' });
     }
   });
 }
-
-// 供主线程兜底（utils/imageConvert.js）与离线测试复用；worker 环境忽略此导出
-module.exports = { run: run };
