@@ -905,7 +905,7 @@ function convertImageData(rgba, w, h) {
   const { bg, line, valid } = analyzeLayers(rgba, w, h);
   const filtered = medianFilterRgb(rgb, w, h, MEDIAN_PREFILTER);
   const q = kmeansQuantize(rgba, filtered, w, h, valid, NUM_COLORS);
-  if (!q) throw new Error("no-regions");
+  if (!q) throw new Error("no-regions: 有效像素不足(有效区<100)");
   const merged = mergeSmallClusters(rgb, q.labels, q.centers, valid, MIN_CLUSTER_RATIO);
   const colorRegions = extractColorRegions(merged.labels, merged.centers, w, h, c2w);
   const { solid, thin } = extractDarkRegions(rgb, line, w, h, c2w);
@@ -916,12 +916,12 @@ function convertImageData(rgba, w, h) {
   }
   body.sort((a, b) => b.area - a.area);
   const regions = [...body, ...thin];
-  if (regions.length === 0) throw new Error("no-regions");
+  if (regions.length === 0) throw new Error("no-regions: 未抽到色区(color=" + colorRegions.length + " solid=" + solid.length + " thin=" + thin.length + ")");
   const items = buildItems(regions);
   const normalized = normalizeItems(items, SIMPLIFY_EPS);
-  if (normalized.length === 0) throw new Error("no-regions");
+  if (normalized.length === 0) throw new Error("no-regions: 轮廓退化(regions=" + regions.length + " items=" + items.length + ")");
   const steps = buildSteps(normalized);
-  if (steps.length === 0) throw new Error("no-regions");
+  if (steps.length === 0) throw new Error("no-regions: 步骤为空(normalized=" + normalized.length + ")");
   const difficulty = steps.length <= 6 ? 1 : steps.length <= 12 ? 2 : 3;
   return {
     viewBox: [0, 0, TARGET_SIZE, TARGET_SIZE],
