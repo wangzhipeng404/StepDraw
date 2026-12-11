@@ -384,10 +384,15 @@ Page({
         const scale = Math.min(MAX / w, MAX / h);
         w = Math.max(1, Math.round(w * scale));
         h = Math.max(1, Math.round(h * scale));
+        // 抖音/微信 2d 离屏画布的 options 宽高不保证生效，创建后显式再赋一次
+        // 位图尺寸（与抖音侧一致），确保 getImageData 拿到的是目标分辨率。
         const canvas = wx.createOffscreenCanvas({ type: '2d', width: w, height: h });
+        canvas.width = w;
+        canvas.height = h;
         const ctx = canvas.getContext('2d');
         const img = canvas.createImage();
-        img.src = info.path;
+        // 先挂 onload/onerror 再赋 src：本地临时图可能极快/同步触发 onload，
+        // 若先赋 src 会错过事件（与抖音侧写法保持一致）。
         img.onload = () => {
           try {
             // 透明区域铺白：与 web/Python 的 alpha_composite 白底一致，避免透明像素被当成黑色线条
@@ -395,6 +400,18 @@ Page({
             ctx.fillRect(0, 0, w, h);
             ctx.drawImage(img, 0, 0, w, h);
             const imageData = ctx.getImageData(0, 0, w, h);
+            // [临时诊断] 统计拿到的像素，确认画布是否"白屏"（图没真正画上去）。
+            const d = imageData.data, n = w * h;
+            let mn = 255, mx = 0, white = 0, sum = 0;
+            for (let i = 0; i < n; i++) {
+              const p = i * 4, v = Math.min(d[p], d[p + 1], d[p + 2]);
+              if (v < mn) mn = v; if (v > mx) mx = v;
+              if (v >= 240) white++;
+              sum += d[p] + d[p + 1] + d[p + 2];
+            }
+            console.log('[图转诊断] img=' + (img.width || 0) + 'x' + (img.height || 0)
+              + ' canvas=' + w + 'x' + h + ' min=' + mn + ' max=' + mx
+              + ' mean=' + Math.round(sum / (n * 3)) + ' whiteFrac=' + (white / n).toFixed(3));
             this._runImageConvert(imageData.data.buffer, w, h, info.path);
           } catch (err) {
             wx.hideLoading();
@@ -409,6 +426,7 @@ Page({
           console.error('图片解码失败:', err);
           wx.showToast({ title: '图片读取失败，请换一张图试试', icon: 'none' });
         };
+        img.src = info.path;
       },
       fail: (err) => {
         wx.hideLoading();
