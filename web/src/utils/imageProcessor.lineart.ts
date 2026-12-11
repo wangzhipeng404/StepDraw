@@ -27,6 +27,14 @@ type Pt = { x: number; y: number };
 const DOUBLE_THRESHOLD_LOW = 0.2;
 const DOUBLE_THRESHOLD_HIGH = 0.6;
 
+// 纯线稿快路径：把"近白背景 + 深色线条"图二值化后，直接沿黑线中心走，
+// 绕开 Canny 边缘检测（Sobel 会把每根黑线的左右两侧各当成一条边，造成"描边/双线"）。
+// 只有前景呈双峰（大片近白 + 少量深）时才走快路径；灰度铅笔草图前景分布偏连续，
+// 交给 Canny 兜底效果更稳。
+const PURELINE_WHITE = 235; // 高于此值视为背景白
+const PURELINE_DARK = 160; // 低于此值视为线条
+const PURELINE_VARIANCE = 900; // 前景灰度方差低于此值才判定为"纯线稿"
+
 // 路径追踪：最短路径长度 / RDP 简化容差 / 最短保留点列
 const TRACE_MIN_LENGTH = 6;
 const SIMPLIFY_EPSILON = 1.8;
@@ -811,24 +819,75 @@ function buildLineSteps(paths: Pt[][], w: number, h: number): Step[] {
  * 图片 -> 分步线稿图案。同步计算（调用方先显示 loading 并让出一帧）。
  * 返回本项目标准格式：viewBox（处理后图片的像素范围）+ steps（分步线条）。
  */
+/**
+ * 纯线稿快路径：输入若已是"白底深色线条"，把线条二值化后直接当中心线走，
+ * 复用 thinning/tracePaths 等既有逻辑，避免 Canny 把每根线条描成双线。
+ * 前景不呈双峰分布时（如灰度草图）返回 null，交由 Canny 兜底。
+ */
+function tryPureLineartBinary(
+  gray: Float32Array,
+  width: number,
+  height: number
+): boolean[] | null {
+  let fg = 0;
+  let sum = 0;
+  let sumSq = 0;
+
+  for (let i = 0; i < gray.length; i++) {
+    const g = gray[i];
+    if (g < PURELINE_WHITE) {
+      fg++;
+      sum += g;
+      sumSq += g * g;
+    }
+  }
+
+  if (fg < 40) return null;
+
+  const mean = sum / fg;
+  const variance = sumSq / fg - mean * mean;
+
+  // 灰度铅笔草图前景灰度分散、方差大，不适合简单阈值，交给 Canny
+  if (variance > PURELINE_VARIANCE) return null;
+
+  let lines = 0;
+  const binary = new Array(width * height).fill(false);
+
+  for (let i = 0; i < gray.length; i++) {
+    if (gray[i] < PURELINE_DARK) {
+      binary[i] = true;
+      lines++;
+    }
+  }
+
+  if (lines === 0) return null;
+
+  return binary;
+}
+
 export function processLineArt(
   imageData: RgbaImage,
   width: number,
   height: number
 ): { viewBox: [number, number, number, number]; steps: Step[] } {
   const gray = toGrayscale(imageData);
-  const blurred = gaussianBlur(gray, width, height);
 
-  const { edges, directions } = sobelEdgeDetection(blurred, width, height);
-  const suppressed = nonMaxSuppression(edges, directions, width, height);
+  // 纯线稿快路径：白底深色线条直接二值化沿中心走，不产生描边
+  const pure = tryPureLineartBinary(gray, width, height);
+  const binary = pure ?? (() => {
+    const blurred = gaussianBlur(gray, width, height);
 
-  const { strong, weak } = doubleThreshold(
-    suppressed,
-    DOUBLE_THRESHOLD_LOW,
-    DOUBLE_THRESHOLD_HIGH
-  );
+    const { edges, directions } = sobelEdgeDetection(blurred, width, height);
+    const suppressed = nonMaxSuppression(edges, directions, width, height);
 
-  const binary = hysteresis(strong, weak, width, height);
+    const { strong, weak } = doubleThreshold(
+      suppressed,
+      DOUBLE_THRESHOLD_LOW,
+      DOUBLE_THRESHOLD_HIGH
+    );
+
+    return hysteresis(strong, weak, width, height);
+  })();
 
   // 清除边缘伪影
   if (BORDER_CLEAR_PX > 0) {

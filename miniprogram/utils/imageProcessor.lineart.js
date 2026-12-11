@@ -18,6 +18,14 @@
 var DOUBLE_THRESHOLD_LOW = 0.2;
 var DOUBLE_THRESHOLD_HIGH = 0.6;
 
+// 纯线稿快路径：把"近白背景 + 深色线条"图二值化后，直接沿黑线中心走，
+// 绕开 Canny 边缘检测（Sobel 会把每根黑线的左右两侧各当成一条边，造成"描边/双线"）。
+// 只有前景呈双峰（大片近白 + 少量深）时才走快路径；灰度铅笔草图前景分布偏连续，
+// 交给 Canny 兜底效果更稳。
+var PURELINE_WHITE = 235; // 高于此值视为背景白
+var PURELINE_DARK = 160; // 低于此值视为线条
+var PURELINE_VARIANCE = 900; // 前景灰度方差低于此值才判定为"纯线稿"
+
 // 路径追踪：最短路径长度 / RDP 简化容差 / 最短保留点列
 var TRACE_MIN_LENGTH = 6;
 var SIMPLIFY_EPSILON = 1.8;
@@ -601,16 +609,57 @@ function buildLineSteps(paths, w, h) {
  * @param {number} height 像素高
  * @returns {{viewBox:[number,number,number,number], steps:Array}} 标准 Drawing 的 viewBox + steps
  */
+// 纯线稿快路径：输入若已是"白底深色线条"，把线条二值化后直接当中心线走，
+// 复用 thinning/tracePaths 等既有逻辑，避免 Canny 把每根线条描成双线。
+// 前景不呈双峰分布时（如灰度草图）返回 null，交由 Canny 兜底。
+function tryPureLineartBinary(gray, width, height) {
+  var fg = 0;
+  var sum = 0;
+  var sumSq = 0;
+  for (var i = 0; i < gray.length; i++) {
+    var g = gray[i];
+    if (g < PURELINE_WHITE) {
+      fg++;
+      sum += g;
+      sumSq += g * g;
+    }
+  }
+  if (fg < 40) return null;
+
+  var mean = sum / fg;
+  var variance = sumSq / fg - mean * mean;
+
+  // 灰度铅笔草图前景灰度分散、方差大，不适合简单阈值，交给 Canny
+  if (variance > PURELINE_VARIANCE) return null;
+
+  var lines = 0;
+  var binary = new Array(width * height).fill(false);
+  for (var j = 0; j < gray.length; j++) {
+    if (gray[j] < PURELINE_DARK) {
+      binary[j] = true;
+      lines++;
+    }
+  }
+  if (lines === 0) return null;
+
+  return binary;
+}
+
 function processLineArt(data, width, height) {
   var gray = toGrayscale(data, width, height);
-  var blurred = gaussianBlur(gray, width, height);
 
-  var sobel = sobelEdgeDetection(blurred, width, height);
-  var suppressed = nonMaxSuppression(sobel.edges, sobel.directions, width, height);
-
-  var thresholds = doubleThreshold(suppressed, DOUBLE_THRESHOLD_LOW, DOUBLE_THRESHOLD_HIGH);
-
-  var binary = hysteresis(thresholds.strong, thresholds.weak, width, height);
+  // 纯线稿快路径：白底深色线条直接二值化沿中心走，不产生描边
+  var pure = tryPureLineartBinary(gray, width, height);
+  var binary;
+  if (pure) {
+    binary = pure;
+  } else {
+    var blurred = gaussianBlur(gray, width, height);
+    var sobel = sobelEdgeDetection(blurred, width, height);
+    var suppressed = nonMaxSuppression(sobel.edges, sobel.directions, width, height);
+    var thresholds = doubleThreshold(suppressed, DOUBLE_THRESHOLD_LOW, DOUBLE_THRESHOLD_HIGH);
+    binary = hysteresis(thresholds.strong, thresholds.weak, width, height);
+  }
 
   // 清除边缘伪影
   if (BORDER_CLEAR_PX > 0) {
