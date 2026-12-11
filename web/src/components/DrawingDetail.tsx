@@ -1116,7 +1116,7 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
     }
   }, [markDirty]);
 
-  // 图转线稿：选一张图 -> 限 600x600 采样 -> 提取线稿分步 -> 设为当前图案（内存态）。
+  // 图转涂色本：选一张图 -> Worker 里做颜色量化 + 轮廓提取 -> 设为当前图案（内存态）。
   // 转换成功后交给父组件换 drawing（key 变化重建本组件），自动清空用户内容/撤销栈/
   // 播放状态/视图 —— 与小程序 applyConvertedDrawing 的复位清单等效。不改动 URL（分享仍指原图案）。
   const handleImageFile = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1124,15 +1124,15 @@ function DrawingCanvas({ drawing, onBack, onConverted }: DrawingCanvasProps) {
     e.target.value = ''; // 允许重复选同一文件
     if (!file) return;
     setConverting(true);
-    // 让出一帧：converting 状态先渲染上屏，再进入同步计算（避免"点了没反应直接卡住"）
+    // 让出一帧：converting 状态先渲染上屏，再进入 Worker 计算（避免"点了没反应直接卡住"）
     await new Promise<void>(r => requestAnimationFrame(() => r()));
     try {
       const d = await imageToDrawing(file);
       onConverted?.(d);
     } catch (err) {
       console.error('图片转换失败:', err);
-      if ((err as Error)?.message === 'no-lines') {
-        alert('没能从图片里提取到有效线条，试试对比更强的线稿/黑白图');
+      if ((err as Error)?.message === 'no-lines' || (err as Error)?.message === 'no-regions') {
+        alert('没能从图片里提取到有效区域，换一张主体清晰、对比明显的图片试试');
       } else {
         alert('图片转换失败，请换一张图试试');
       }

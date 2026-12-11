@@ -1049,23 +1049,22 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
     }
   }, [selectDrawing]);
 
-  // 图片转换：选一张图 -> 提取线稿分步 -> 设为当前绘制图案（替换右侧，selectDrawing 会确认）。
-  // 边缘提取/骨架化是同步重计算（限 600x600 后通常 0.5~2s），期间显示 loading 徽标；
-  // 先让出一帧（rAF）保证 loading 渲染出来再算，避免"点了没反应、直接卡住"。
+  // 图片转换：选一张图 -> Worker 里做颜色量化 + 轮廓提取 -> 设为当前绘制图案（替换右侧，selectDrawing 会确认）。
+  // 计算在 Worker 中进行，期间显示 loading 徽标，不阻塞主线程。
   const handleImageFile = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = ''; // 允许重复选同一文件
     if (!file) return;
     setConverting(true);
-    // 让出一帧：loading 状态先渲染上屏，再进入同步计算
+    // 让出一帧：loading 状态先渲染上屏，再进入 Worker 计算
     await new Promise<void>(r => requestAnimationFrame(() => r()));
     try {
       const d = await imageToDrawing(file);
       selectDrawing(d);
     } catch (err) {
       console.error('图片转换失败:', err);
-      if ((err as Error)?.message === 'no-lines') {
-        alert('没能从图片里提取到有效线条，试试对比更强的线稿/黑白图');
+      if ((err as Error)?.message === 'no-lines' || (err as Error)?.message === 'no-regions') {
+        alert('没能从图片里提取到有效区域，换一张主体清晰、对比明显的图片试试');
       } else {
         alert('图片转换失败，请换一张图试试');
       }
@@ -1167,7 +1166,7 @@ export function DrawingStudio({ drawing, onToggleNav }: DrawingStudioProps) {
             className={`studio-save-btn ${converting ? 'converting' : ''}`}
             onClick={() => imageInputRef.current?.click()}
             disabled={converting}
-            title="上传一张图片，自动提取线稿并分步，设为当前图案"
+            title="上传一张图片，自动提取色块与线条并分步，设为当前图案"
           >
             <svg className="tool-btn-icon" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <rect x="3" y="3" width="18" height="18" rx="2" />
