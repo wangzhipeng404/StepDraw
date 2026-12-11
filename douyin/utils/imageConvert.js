@@ -70,11 +70,21 @@ function convertImage(data, width, height) {
     }, TIMEOUT_MS);
 
     worker.onMessage(function (res) {
-      if (res && res.type === 'success') finish(function () { resolve(res.result); });
-      else if (res && res.type === 'error') finish(function () { reject(new Error(res.message || '图片转换失败')); });
+      if (res && res.type === 'success') {
+        finish(function () { resolve(res.result); });
+      } else if (res && res.type === 'error') {
+        // worker 计算失败：worker 收到的像素可能与主线程不一致（如 postMessage
+        // 传输后底层 buffer 被复用/清零），此时用主线程手里的原始数据重算兜底。
+        // res.message 含 worker 端 recv 像素统计，便于对比诊断。
+        console.error('[图转诊断] worker 失败回退主线程:', res.message);
+        finish(function () {
+          try { resolve(run(data, width, height)); }
+          catch (e) { reject(e); }
+        });
+      }
     });
 
-    // postMessage 走结构化克隆（拷贝），原 ArrayBuffer 仍可供超时回退使用
+    // postMessage 走结构化克隆（拷贝），原 data 仍可供超时/失败回退使用
     worker.postMessage({ data: data, width: width, height: height });
   });
 }

@@ -412,7 +412,10 @@ Page({
             console.log('[图转诊断] img=' + (img.width || 0) + 'x' + (img.height || 0)
               + ' canvas=' + w + 'x' + h + ' min=' + mn + ' max=' + mx
               + ' mean=' + Math.round(sum / (n * 3)) + ' whiteFrac=' + (white / n).toFixed(3));
-            this._runImageConvert(imageData.data.buffer, w, h, info.path);
+            // 传显式拷贝的 Uint8ClampedArray（不再传 canvas 的共享底层 .buffer）：
+            // 主线程兜底与 worker 都基于这份稳定拷贝，避免引擎复用/清零 canvas 底层
+            // buffer 导致 worker（或随后的兜底）拿到白屏。
+            this._runImageConvert(new Uint8ClampedArray(imageData.data), w, h, info.path);
           } catch (err) {
             wx.hideLoading();
             this.setData({ converting: false });
