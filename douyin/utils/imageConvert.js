@@ -1,17 +1,23 @@
 // 一笔一笔 StepDraw - 图片转换入口（页面侧）
 //
-// 把 RGBA 像素交给 worker 做模式检测 + 转换（线稿走 Canny、彩色/照片走 fill 色块管线），
-// 计算在 worker 线程执行，不阻塞页面。
+// 首选把 RGBA 像素交给 worker（workers/imageProcessor.worker.js）做模式检测 + 转换
+// （线稿走 Canny、彩色/照片走 fill 色块管线），计算在 worker 线程执行，不阻塞页面。
+//
+// worker 创建失败（createWorker 报错，如开发者工具未把 worker 文件打进去）或
+// 60s 未返回结果时，自动回退主线程同步计算：utils/imageProcessor.workerRun.js
+// 与 worker 入口里的 run 是同一份分流逻辑（小程序沙箱不允许 utils 直接 require
+// workers 目录内的 js，故复制一份，改动需同步）。
 //
 // convertImage(data, width, height) -> Promise<{viewBox, steps, difficulty}>
 //   data: ArrayBuffer（RGBA，长度 = width*height*4）
-//   失败时 reject（worker 创建失败 / 转换出错 / 超时）。
+//   失败时 reject（两种管线都失败时才到这里）。
 //
-// ★ 打包注意 ★
-//   worker 入口只被 createWorker 的字符串路径动态加载，不在 require 依赖图里。
-//   开发者工具默认开启“过滤无依赖文件”（ignoreDevUnusedFiles / ignoreUploadUnusedFiles），
-//   会把 workers/ 下的文件裁掉，导致 createWorker 报 "Worker ... does not exists"。
-//   因此项目配置里必须关闭这两个开关（见 project.private.config.json / project.config.json）。
+// ★ 打包提示 ★ worker 入口只被 createWorker 的字符串路径动态加载，开发者工具开
+//   “过滤无依赖文件”（ignoreDevUnusedFiles / ignoreUploadUnusedFiles）时可能把它
+//   裁掉导致 createWorker 报 does not exists。项目配置已关闭这两个开关；即使个别
+//   环境仍不打包 worker，下面的主线程兜底也能保证功能可用。
+
+const { run } = require('./imageProcessor.workerRun');
 
 const TIMEOUT_MS = 60000;
 
@@ -37,8 +43,13 @@ function createWorker() {
 function convertImage(data, width, height) {
   return new Promise(function (resolve, reject) {
     const worker = createWorker();
+
+    // worker 不可用：下一宏任务里主线程计算（先让 loading 上屏，再同步算）
     if (!worker) {
-      reject(new Error('Worker 不可用，请升级客户端'));
+      setTimeout(function () {
+        try { resolve(run(data, width, height)); }
+        catch (e) { reject(e); }
+      }, 0);
       return;
     }
 
@@ -51,7 +62,11 @@ function convertImage(data, width, height) {
       fn();
     };
     const timer = setTimeout(function () {
-      finish(function () { reject(new Error('图片转换超时，请重试')); });
+      // 超时：worker 可能卡住/未就绪，回退主线程
+      finish(function () {
+        try { resolve(run(data, width, height)); }
+        catch (e) { reject(e); }
+      });
     }, TIMEOUT_MS);
 
     worker.onMessage(function (res) {
@@ -59,6 +74,7 @@ function convertImage(data, width, height) {
       else if (res && res.type === 'error') finish(function () { reject(new Error(res.message || '图片转换失败')); });
     });
 
+    // postMessage 走结构化克隆（拷贝），原 ArrayBuffer 仍可供超时回退使用
     worker.postMessage({ data: data, width: width, height: height });
   });
 }
