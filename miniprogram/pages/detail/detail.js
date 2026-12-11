@@ -100,7 +100,7 @@ function withAlpha(hex, alpha) {
 // 一笔一笔 StepDraw - 小程序详情页
 const config = require('../../config');
 const { floodFill, isPointInMask, tintMask, lassoFill } = require('../../utils/fill');
-const { processLineArt } = require('../../utils/imageProcessor');
+const { convertImage } = require('../../utils/imageConvert');
 const { getStrokePath, fillStrokePath } = require('../../utils/strokePath');
 
 Page({
@@ -352,8 +352,8 @@ Page({
     }
   },
 
-  // 图转线稿：选一张图 -> 限 600x600 采样 -> 提取线稿分步 -> 设为当前图案（内存态，替换当前画面）。
-  // 边缘提取/骨架化是同步重计算（限 600 后通常 0.5~2s），先显示 loading 再算，避免"点了没反应直接卡住"。
+  // 图转涂色本：选一张图 -> worker 里颜色量化 + 轮廓提取（线稿/彩色自动分流）-> 设为当前图案（内存态，替换当前画面）。
+  // 计算在 worker 线程执行，先显示 loading 再算，避免"点了没反应直接卡住"，也不阻塞主线程。
   // 与原图案不同：这是本地转换结果，不进服务端，也不改动 this.drawingId（分享仍指向原图案）。
   onImageToLineart() {
     if (this.data.converting) return;
@@ -370,61 +370,32 @@ Page({
     });
   },
 
-  // 解码选中的图 -> processLineArt 提取线稿 -> 设为当前图案。loading 全程可见。
+  // 解码选中的图 -> worker 里做颜色量化 + 轮廓提取（线稿/彩色自动分流）-> 设为当前图案。
+  // 计算在 worker 线程执行，loading 全程可见，不阻塞主线程。
   _runImageToLineart(src) {
     this.setData({ converting: true });
     wx.showLoading({ title: '图片转换中...', mask: true });
     wx.getImageInfo({
       src,
       success: (info) => {
-        // 1) 按最长边 <= 600 缩放到离屏画布（不放大原图）
-        const MAX = 600;
+        // 1) 按最长边 <= 1024 缩放到离屏画布（小图会上采样到工作分辨率）
+        const MAX = 1024;
         let w = info.width, h = info.height;
-        const scale = Math.min(MAX / w, MAX / h, 1);
-        w = Math.max(1, Math.floor(w * scale));
-        h = Math.max(1, Math.floor(h * scale));
+        const scale = Math.min(MAX / w, MAX / h);
+        w = Math.max(1, Math.round(w * scale));
+        h = Math.max(1, Math.round(h * scale));
         const canvas = wx.createOffscreenCanvas({ type: '2d', width: w, height: h });
         const ctx = canvas.getContext('2d');
         const img = canvas.createImage();
         img.src = info.path;
         img.onload = () => {
           try {
-            ctx.clearRect(0, 0, w, h);
+            // 透明区域铺白：与 web/Python 的 alpha_composite 白底一致，避免透明像素被当成黑色线条
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, w, h);
             ctx.drawImage(img, 0, 0, w, h);
             const imageData = ctx.getImageData(0, 0, w, h);
-            // 2) 提取线稿分步（同步、耗时）——下一宏任务执行，先让 loading 渲染上屏
-            setTimeout(() => {
-              try {
-                const { viewBox, steps } = processLineArt(imageData.data, w, h);
-                wx.hideLoading();
-                const hasStrokes = steps.some(s => s.strokes.length > 0);
-                if (!hasStrokes) {
-                  this.setData({ converting: false });
-                  wx.showModal({
-                    title: '图片转换',
-                    content: '没能从图片里提取到有效线条，试试对比更强的线稿/黑白图',
-                    showCancel: false
-                  });
-                  return;
-                }
-                const drawing = {
-                  id: 'image-' + Date.now(),
-                  name: (info.path || '图片转换').replace(/\.[^.]+$/, '').split('/').pop() || '图片转换',
-                  tags: [],
-                  difficulty: 1,
-                  viewBox,
-                  steps
-                };
-                this.applyConvertedDrawing(drawing);
-                this.setData({ converting: false });
-                wx.showToast({ title: '已转为线稿', icon: 'success' });
-              } catch (err) {
-                wx.hideLoading();
-                this.setData({ converting: false });
-                console.error('图片转换失败:', err);
-                wx.showToast({ title: '图片转换失败，请换一张图试试', icon: 'none' });
-              }
-            }, 0);
+            this._runImageConvert(imageData.data.buffer, w, h, info.path);
           } catch (err) {
             wx.hideLoading();
             this.setData({ converting: false });
@@ -445,6 +416,39 @@ Page({
         console.error('读取图片信息失败:', err);
         wx.showToast({ title: '图片读取失败', icon: 'none' });
       }
+    });
+  },
+
+  // 把像素交给 worker 转换（worker 线程计算，不阻塞主线程；老基础库回退主线程）。
+  _runImageConvert(buffer, w, h, srcName) {
+    convertImage(buffer, w, h).then((res) => {
+      wx.hideLoading();
+      const hasStrokes = res.steps.some(s => s.strokes.length > 0);
+      if (!hasStrokes) {
+        this.setData({ converting: false });
+        wx.showModal({
+          title: '图片转换',
+          content: '没能从图片里提取到有效区域，换一张主体清晰、对比明显的图片试试',
+          showCancel: false
+        });
+        return;
+      }
+      const drawing = {
+        id: 'image-' + Date.now(),
+        name: (srcName || '图片转换').replace(/\.[^.]+$/, '').split('/').pop() || '图片转换',
+        tags: [],
+        difficulty: res.difficulty || 1,
+        viewBox: res.viewBox,
+        steps: res.steps
+      };
+      this.applyConvertedDrawing(drawing);
+      this.setData({ converting: false });
+      wx.showToast({ title: '已转为涂色本', icon: 'success' });
+    }).catch((err) => {
+      wx.hideLoading();
+      this.setData({ converting: false });
+      console.error('图片转换失败:', err);
+      wx.showToast({ title: '图片转换失败，请换一张图试试', icon: 'none' });
     });
   },
 
@@ -669,8 +673,8 @@ Page({
       },
       // 填色：直接开关（不走 popover），控制播放时是否出现填色步骤，高亮 = 已开启
       { key: 'fill', name: '填色', icon: '/images/bucket.png', iconActive: '/images/bucket_active.png', active: playFills },
-      // 图转线稿：一级入口（在"更多"左边），点它弹图选择 -> 提取线稿设为当前图案
-      { key: 'convert', name: '图转线稿', icon: '/images/icon-image-convert.png', active: this.data.converting },
+      // 图转涂色本：一级入口（在"更多"左边），点它弹图选择 -> worker 提取色块/线条设为当前图案
+      { key: 'convert', name: '图转涂色本', icon: '/images/icon-image-convert.png', active: this.data.converting },
       { key: 'more', name: '更多', text: '⋯' }
     ];
   },
@@ -737,7 +741,7 @@ onCategoryTap(e) {
     return;
   }
 
-  // 图转线稿：弹图选择 -> 提取线稿设为当前图案（转换中不重复触发）
+  // 图转涂色本：弹图选择 -> worker 提取色块与线条设为当前图案（转换中不重复触发）
   if (key === 'convert') {
     if (this.data.converting) return;
     this.onImageToLineart();
