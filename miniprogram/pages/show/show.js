@@ -147,6 +147,7 @@ function maxTurnPoint(pts) {
 const config = require('../../config');
 const { tintMask } = require('../../utils/fill');
 const { getStrokePath, fillStrokePath } = require('../../utils/strokePath');
+const { request } = require('../../utils/request');
 
 Page({
   data: {

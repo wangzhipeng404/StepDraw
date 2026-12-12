@@ -12,6 +12,12 @@ Page({
     this.loadFavorites();
   },
 
+  onPullDownRefresh() {
+    // 收藏列表当前为本地数据，没有网络请求，刷新后直接收起下拉指示器即可
+    this.loadFavorites();
+    wx.stopPullDownRefresh();
+  },
+
   loadFavorites() {
     // TODO: 从本地存储加载收藏列表
     const favorites = [];

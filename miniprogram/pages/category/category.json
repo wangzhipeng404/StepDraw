@@ -1,5 +1,5 @@
 {
   "navigationBarTitleText": "图案列表",
-  "enablePullDownRefresh": false,
-  "enableScrollBottom": true
+  "enablePullDownRefresh": true,
+  "backgroundTextStyle": "light"
 }

@@ -1,5 +1,6 @@
 // 一笔一笔 StepDraw - 分类列表页
 const config = require('../../config');
+const { request } = require('../../utils/request');
 
 const LOAD_MORE_COUNT = 20;
 
@@ -37,42 +38,31 @@ Page({
     }
   },
 
-  loadDrawings(categoryId) {
-    try {
-      this.setData({ loading: true });
+  onPullDownRefresh() {
+    // 下拉刷新：loadDrawings 成功后会把 displayCount 重置为首批（LOAD_MORE_COUNT），请求结束才停下拉指示器
+    this.loadDrawings(this.data.categoryId)
+      .finally(() => wx.stopPullDownRefresh());
+  },
 
-      wx.request({
-        url: config.getCategoryUrl(categoryId),
-        success: (res) => {
-          console.log('分类数据响应:', res);
-          const data = res.data;
-          const drawings = data.items || [];
-          const displayCount = Math.min(LOAD_MORE_COUNT, drawings.length);
-          this.setData({
-            drawings,
-            filteredDrawings: drawings,
-            displayedDrawings: drawings.slice(0, displayCount),
-            loading: false,
-            displayCount: displayCount,
-            hasMore: drawings.length > LOAD_MORE_COUNT
-          });
-        },
-        fail: (err) => {
-          console.error('请求失败:', err);
-          this.setData({ loading: false });
-          wx.showToast({
-            title: '加载失败',
-            icon: 'none'
-          });
-        }
+  // 返回 Promise，便于 onPullDownRefresh 在请求结束后 stopPullDownRefresh
+  async loadDrawings(categoryId) {
+    this.setData({ loading: true });
+    try {
+      const data = await request(config.getCategoryUrl(categoryId));
+      const drawings = data.items || [];
+      const displayCount = Math.min(LOAD_MORE_COUNT, drawings.length);
+      this.setData({
+        drawings,
+        filteredDrawings: drawings,
+        displayedDrawings: drawings.slice(0, displayCount),
+        loading: false,
+        displayCount: displayCount,
+        hasMore: drawings.length > LOAD_MORE_COUNT
       });
     } catch (err) {
       console.error('加载图案失败:', err);
       this.setData({ loading: false });
-      wx.showToast({
-        title: '加载失败',
-        icon: 'none'
-      });
+      wx.showToast({ title: '加载失败', icon: 'none' });
     }
   },
 

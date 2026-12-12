@@ -102,6 +102,7 @@ const config = require('../../config');
 const { floodFill, isPointInMask, tintMask, lassoFill } = require('../../utils/fill');
 const { convertImage } = require('../../utils/imageConvert');
 const { getStrokePath, fillStrokePath } = require('../../utils/strokePath');
+const { request } = require('../../utils/request');
 
 Page({
   data: {
@@ -308,47 +309,32 @@ Page({
     this._relayoutCanvas();
   },
 
-  loadDrawing(id) {
-    wx.showLoading()
+  async loadDrawing(id) {
+    wx.showLoading();
     try {
       // id 形如 "group/cat/xxx" 或 "linedrawer/xxx"，直接整段拼 URL 即可
-      wx.request({
-        url: config.getDrawingUrl(id),
-        success: (res) => {
-          const drawing = res.data;
-          wx.hideLoading()
-          this.setData({
-            drawing,
-            totalSteps: drawing.steps.length,
-            globalProgress: 0
-          }, () => {
-            // 如果 Canvas 已初始化，立即绘制
-            if (this.canvasesReady) {
-              this.drawOutlineLayer();
-            }
-          });
-
-          // 设置导航栏标题为当前图案名称
-          wx.setNavigationBarTitle({
-            title: drawing.name || '图案详情'
-          });
-        },
-        fail: (err) => {
-          wx.hideLoading()
-          console.error('加载图案失败:', err);
-          wx.showToast({
-            title: '加载失败',
-            icon: 'none'
-          });
+      // utils/request 已带失败重试，最多 5 次
+      const drawing = await request(config.getDrawingUrl(id));
+      wx.hideLoading();
+      this.setData({
+        drawing,
+        totalSteps: drawing.steps.length,
+        globalProgress: 0
+      }, () => {
+        // 如果 Canvas 已初始化，立即绘制
+        if (this.canvasesReady) {
+          this.drawOutlineLayer();
         }
       });
-    } catch (err) {
-      wx.hideLoading()
-      console.error('加载图案失败:', err);
-      wx.showToast({
-        title: '加载失败',
-        icon: 'none'
+
+      // 设置导航栏标题为当前图案名称
+      wx.setNavigationBarTitle({
+        title: drawing.name || '图案详情'
       });
+    } catch (err) {
+      wx.hideLoading();
+      console.error('加载图案失败:', err);
+      wx.showToast({ title: '加载失败', icon: 'none' });
     }
   },
 

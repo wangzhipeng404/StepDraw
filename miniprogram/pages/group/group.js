@@ -1,5 +1,6 @@
 // 一笔一笔 StepDraw - 主分类下的子分类页
 const config = require('../../config');
+const { request } = require('../../utils/request');
 
 Page({
   data: {
@@ -23,49 +24,40 @@ Page({
   },
 
   onPullDownRefresh() {
-    this.loadCategories(this.data.groupId);
-    wx.stopPullDownRefresh();
+    // force=true 绕过内存缓存，确保下拉时一定重新请求；请求结束后才停下拉指示器
+    this.loadCategories(this.data.groupId, true)
+      .finally(() => wx.stopPullDownRefresh());
   },
 
-  loadCategories(groupId) {
-    const { categories, loading } = this.data;
-    // 首页已加载过主索引，这里优先用缓存
-    if (categories.length > 0) {
+  // 返回 Promise，便于外部（下拉刷新）在请求结束后 stopPullDownRefresh
+  async loadCategories(groupId, force = false) {
+    // 首页已加载过主索引，这里优先用缓存；下拉刷新时 force=true 强制走网络
+    if (!force && this.data.categories.length > 0) {
       this.setData({ loading: false });
       return;
     }
 
+    this.setData({ loading: true });
     try {
-      this.setData({ loading: true });
-      wx.request({
-        url: config.getCategoryIndexUrl(),
-        success: (res) => {
-          const data = res.data;
-          // 取主分类的 emoji（groups 配置里）
-          const groupInfo = (data.groups || []).find((g) => g.id === groupId);
-          if (groupInfo && groupInfo.emoji) {
-            this.setData({ groupEmoji: groupInfo.emoji });
-          }
-          const all = data.categories || [];
-          // 分类按 dir 精确等于或前缀匹配归入分组（目录结构保证唯一）
-          const bgColors = ['#FFE5E5', '#E5F3FF', '#FFF5E5', '#F0F5E5', '#FFE5FF', '#E5FFE5', '#E5F5FF', '#FFF5F5', '#F5E5FF', '#FFE5F5'];
-          const textColors = ['#FF6B6B', '#4A90D9', '#FFA500', '#8BC34A', '#9C27B0', '#4CAF50', '#00BCD4', '#E91E63', '#673AB7', '#FF4081'];
-          const cats = all
-            .filter((cat) => cat.id === groupId || cat.dir.startsWith(groupId + '/'))
-            .map((cat) => ({
-              ...cat,
-              icon: cat.emoji || cat.name.charAt(0),
-              iconBg: bgColors[cat.id.length % bgColors.length],
-              iconColor: textColors[cat.id.length % textColors.length]
-            }));
-          this.setData({ categories: cats, loading: false });
-        },
-        fail: (err) => {
-          console.error('请求失败:', err);
-          this.setData({ loading: false });
-          wx.showToast({ title: '加载失败', icon: 'none' });
-        }
-      });
+      const data = await request(config.getCategoryIndexUrl());
+      // 取主分类的 emoji（groups 配置里）
+      const groupInfo = (data.groups || []).find((g) => g.id === groupId);
+      if (groupInfo && groupInfo.emoji) {
+        this.setData({ groupEmoji: groupInfo.emoji });
+      }
+      const all = data.categories || [];
+      // 分类按 dir 精确等于或前缀匹配归入分组（目录结构保证唯一）
+      const bgColors = ['#FFE5E5', '#E5F3FF', '#FFF5E5', '#F0F5E5', '#FFE5FF', '#E5FFE5', '#E5F5FF', '#FFF5F5', '#F5E5FF', '#FFE5F5'];
+      const textColors = ['#FF6B6B', '#4A90D9', '#FFA500', '#8BC34A', '#9C27B0', '#4CAF50', '#00BCD4', '#E91E63', '#673AB7', '#FF4081'];
+      const cats = all
+        .filter((cat) => cat.id === groupId || cat.dir.startsWith(groupId + '/'))
+        .map((cat) => ({
+          ...cat,
+          icon: cat.emoji || cat.name.charAt(0),
+          iconBg: bgColors[cat.id.length % bgColors.length],
+          iconColor: textColors[cat.id.length % textColors.length]
+        }));
+      this.setData({ categories: cats, loading: false });
     } catch (err) {
       console.error('加载分类失败:', err);
       this.setData({ loading: false });
