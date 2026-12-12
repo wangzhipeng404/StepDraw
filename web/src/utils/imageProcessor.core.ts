@@ -1108,9 +1108,22 @@ export function convertImageData(rgba: Uint8ClampedArray, w: number, h: number):
 
 // ==================== 模式检测 / 降采样（供 Worker 分流线稿与彩色图） ====================
 
+// 线稿判据：深色"细线网"的阈值。
+// 用采样网格上的 3x3 腐蚀存活率区分"细线"与"实心黑块"：细线（几像素宽）一腐蚀就没，
+// 实心黑块擦不掉。线稿/涂色本的黑色线条存活率低（实测 0.3~0.45），彩色插画里的
+// 实心黑块存活率高（实测 >0.9）。
+const INK_DARK_THRESHOLD = 180; // 低于此 min(R,G,B) 视为深色
+const INK_SAT_MAX = 26; // 饱和度低于此视为"中性黑灰"（线条），否则是饱和彩色
+const INK_THIN_MIN_PX = 200; // 深色中性像素下限（足够多的线条网）
+const INK_THIN_SURVIVAL_MAX = 0.7; // 腐蚀存活率上限：低于此才算"细线"
+
 /**
- * 判断是否接近"线稿/铅笔草图"：有效前景里带明显彩色的像素极少。
- * 线稿用 Canny 管线效果更好；彩色插画/照片用 fill 管线。
+ * 判断是否接近"线稿/涂色本"：走线稿管线（黑线轮廓 + 彩色实心块填充）。
+ * 三种命中任一即为线稿：
+ *   一、几乎无彩色（纯黑白线稿 / 铅笔草图）；
+ *   二、深色前景大部分是中性黑（线条主体，即使带少量彩色点缀如红日）；
+ *   三、含足够多的"细"黑色线条网（涂色本：彩色形状 + 黑色轮廓线，彩色占比可能很高）。
+ * 彩色插画/照片（黑色多为实心块、擦不掉）走 fill 管线。
  */
 export function detectLineArt(rgba: Uint8ClampedArray, w: number, h: number): boolean {
   const total = w * h;
@@ -1120,7 +1133,14 @@ export function detectLineArt(rgba: Uint8ClampedArray, w: number, h: number): bo
   let colored = 0;
   let darkFg = 0;
   let darkNeutral = 0;
+
+  // 采样网格上的深色中性像素位图，用于细线判定
+  const gw = Math.ceil(w / step);
+  const gh = Math.ceil(h / step);
+  const inkGrid = new Uint8Array(gw * gh);
+
   for (let y = 0; y < h; y += step) {
+    const gy = (y / step) | 0;
     for (let x = 0; x < w; x += step) {
       const p = (y * w + x) * 4;
       const r = rgba[p];
@@ -1131,9 +1151,12 @@ export function detectLineArt(rgba: Uint8ClampedArray, w: number, h: number): bo
       fg++;
       const mx = r > g ? (r > b ? r : b) : g > b ? g : b;
       if (mx - mn >= 26) colored++;
-      if (mn < 180) {
+      if (mn < INK_DARK_THRESHOLD) {
         darkFg++;
-        if (mx - mn < 26) darkNeutral++; // 中性黑灰（线条），非饱和彩色
+        if (mx - mn < INK_SAT_MAX) {
+          darkNeutral++; // 中性黑灰（线条），非饱和彩色
+          inkGrid[gy * gw + ((x / step) | 0)] = 1;
+        }
       }
     }
   }
@@ -1145,7 +1168,31 @@ export function detectLineArt(rgba: Uint8ClampedArray, w: number, h: number): bo
   // 情况二：深色前景大部分是中性黑（线条主体），即使带少量彩色点缀（红日、红旗等）
   // 也应按线稿处理，否则会被误判成彩色图送进 fill 管线、把线条填成墨团。
   const mostlyInk = darkFg >= 40 && darkNeutral / darkFg > 0.7;
-  return nearlyGray || mostlyInk;
+
+  // 情况三：足够多的"细"黑色线条网（涂色本）。用采样网格 3x3 腐蚀存活率判定：
+  // 细线腐蚀后所剩无几，实心黑块擦不掉。
+  let thinLine = false;
+  if (darkNeutral >= INK_THIN_MIN_PX) {
+    let surv = 0;
+    for (let gy = 1; gy < gh - 1; gy++) {
+      const row = gy * gw;
+      for (let gx = 1; gx < gw - 1; gx++) {
+        const c = row + gx;
+        if (
+          inkGrid[c] &&
+          inkGrid[c - 1] &&
+          inkGrid[c + 1] &&
+          inkGrid[row - gw + gx] &&
+          inkGrid[row + gw + gx]
+        ) {
+          surv++;
+        }
+      }
+    }
+    thinLine = surv / darkNeutral < INK_THIN_SURVIVAL_MAX;
+  }
+
+  return nearlyGray || mostlyInk || thinLine;
 }
 
 /**
