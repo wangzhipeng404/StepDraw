@@ -934,6 +934,8 @@ function detectLineArt(rgba, w, h) {
   const step = Math.max(1, Math.floor(Math.sqrt(total / 16e4)));
   let fg = 0;
   let colored = 0;
+  let darkFg = 0;
+  let darkNeutral = 0;
   for (let y = 0; y < h; y += step) {
     for (let x = 0; x < w; x += step) {
       const p = (y * w + x) * 4;
@@ -945,10 +947,19 @@ function detectLineArt(rgba, w, h) {
       fg++;
       const mx = r > g ? r > b ? r : b : g > b ? g : b;
       if (mx - mn >= 26) colored++;
+      if (mn < 180) {
+        darkFg++;
+        if (mx - mn < 26) darkNeutral++; // 中性黑灰（线条），非饱和彩色
+      }
     }
   }
   if (fg < 40) return false;
-  return colored / fg < 0.06;
+  // 情况一：几乎无彩色（纯黑白线稿 / 铅笔草图）
+  const nearlyGray = colored / fg < 0.06;
+  // 情况二：深色前景大部分是中性黑（线条主体），即使带少量彩色点缀（红日、红旗等）
+  // 也应按线稿处理，否则会被误判成彩色图送进 fill 管线、把线条填成墨团。
+  const mostlyInk = darkFg >= 40 && darkNeutral / darkFg > 0.7;
+  return nearlyGray || mostlyInk;
 }
 function downscaleRgba(rgba, w, h, maxSize) {
   const scale = Math.min(1, maxSize / Math.max(w, h));

@@ -27,13 +27,16 @@ type Pt = { x: number; y: number };
 const DOUBLE_THRESHOLD_LOW = 0.2;
 const DOUBLE_THRESHOLD_HIGH = 0.6;
 
-// 纯线稿快路径：把"近白背景 + 深色线条"图二值化后，直接沿黑线中心走，
+// 线稿中心线快路径：把"近白背景 + 深色线条"图二值化后，直接沿黑线中心走，
 // 绕开 Canny 边缘检测（Sobel 会把每根黑线的左右两侧各当成一条边，造成"描边/双线"）。
-// 只有前景呈双峰（大片近白 + 少量深）时才走快路径；灰度铅笔草图前景分布偏连续，
-// 交给 Canny 兜底效果更稳。
-const PURELINE_WHITE = 235; // 高于此值视为背景白
-const PURELINE_DARK = 160; // 低于此值视为线条
-const PURELINE_VARIANCE = 900; // 前景灰度方差低于此值才判定为"纯线稿"
+// 判据用灰度直方图的"双峰"程度：大片近白 + 一条较实的深色带 + 几乎没有中间灰，
+// 就是干净的线描（即使线条边缘有抗锯齿/JPEG 杂色，方差也可能很高，故不用方差判）。
+// 灰度铅笔草图中间灰比例高，会退回 Canny 兜底。
+const PURELINE_WHITE = 235; // 高于此值视为背景白（lightFrac 统计用）
+const PURELINE_DARK = 160; // 低于此值视为线条（darkFrac 统计 & 二值化阈值）
+const PURELINE_LIGHT_FRAC_MIN = 0.6; // 近白像素占比下限（大片留白才算线稿）
+const PURELINE_MID_FRAC_MAX = 0.12; // 中间灰占比上限（>0.12 视为灰度草图，走 Canny）
+const PURELINE_DARK_FRAC_MIN = 0.004; // 深色占比下限（防整张近白空图误判）
 
 // 路径追踪：最短路径长度 / RDP 简化容差 / 最短保留点列
 const TRACE_MIN_LENGTH = 6;
@@ -820,47 +823,34 @@ function buildLineSteps(paths: Pt[][], w: number, h: number): Step[] {
  * 返回本项目标准格式：viewBox（处理后图片的像素范围）+ steps（分步线条）。
  */
 /**
- * 纯线稿快路径：输入若已是"白底深色线条"，把线条二值化后直接当中心线走，
- * 复用 thinning/tracePaths 等既有逻辑，避免 Canny 把每根线条描成双线。
- * 前景不呈双峰分布时（如灰度草图）返回 null，交由 Canny 兜底。
+ * 线稿中心线快路径：输入若已是"白底深色线条"（灰度直方图呈双峰：大片近白 +
+ * 一条实的深色带、几乎无中间灰），把线条二值化后直接当中心线走，复用
+ * thinning/tracePaths 等既有逻辑，避免 Canny 把每根线条描成双线。
+ * 灰度铅笔草图中间灰占比高，返回 null 交由 Canny 兜底。
  */
-function tryPureLineartBinary(
-  gray: Float32Array,
-  width: number,
-  height: number
-): boolean[] | null {
-  let fg = 0;
-  let sum = 0;
-  let sumSq = 0;
+function tryPureLineartBinary(gray: Float32Array): boolean[] | null {
+  const n = gray.length;
+  let light = 0;
+  let dark = 0;
 
-  for (let i = 0; i < gray.length; i++) {
+  for (let i = 0; i < n; i++) {
     const g = gray[i];
-    if (g < PURELINE_WHITE) {
-      fg++;
-      sum += g;
-      sumSq += g * g;
-    }
+    if (g > PURELINE_WHITE) light++;
+    else if (g < PURELINE_DARK) dark++;
   }
 
-  if (fg < 40) return null;
+  const midFrac = (n - light - dark) / n;
 
-  const mean = sum / fg;
-  const variance = sumSq / fg - mean * mean;
+  // 双峰：大片留白 + 有一定量的深色线条 + 中间灰很少
+  if (light / n < PURELINE_LIGHT_FRAC_MIN) return null;
+  if (dark / n < PURELINE_DARK_FRAC_MIN) return null;
+  if (midFrac > PURELINE_MID_FRAC_MAX) return null;
 
-  // 灰度铅笔草图前景灰度分散、方差大，不适合简单阈值，交给 Canny
-  if (variance > PURELINE_VARIANCE) return null;
+  const binary = new Array(n).fill(false);
 
-  let lines = 0;
-  const binary = new Array(width * height).fill(false);
-
-  for (let i = 0; i < gray.length; i++) {
-    if (gray[i] < PURELINE_DARK) {
-      binary[i] = true;
-      lines++;
-    }
+  for (let i = 0; i < n; i++) {
+    if (gray[i] < PURELINE_DARK) binary[i] = true;
   }
-
-  if (lines === 0) return null;
 
   return binary;
 }
@@ -872,8 +862,8 @@ export function processLineArt(
 ): { viewBox: [number, number, number, number]; steps: Step[] } {
   const gray = toGrayscale(imageData);
 
-  // 纯线稿快路径：白底深色线条直接二值化沿中心走，不产生描边
-  const pure = tryPureLineartBinary(gray, width, height);
+  // 线稿中心线快路径：白底深色线条直接二值化沿中心走，不产生描边
+  const pure = tryPureLineartBinary(gray);
   const binary = pure ?? (() => {
     const blurred = gaussianBlur(gray, width, height);
 
