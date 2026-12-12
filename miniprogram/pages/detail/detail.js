@@ -18,8 +18,8 @@ function getStrokeLength(stroke) {
 }
 
 // 填色步骤（涂色本数据）：width===0 且 fill 为具体颜色（"none" 是字符串、不是颜色），
-// points 是封闭多边形（首尾点相同）。播放时按多边形整块填色、不描边，不占播放时长
-// （到达即整块出现）。判定与 web 端 isPatternFillStroke 一致。
+// points 是封闭多边形（首尾点相同）。播放时按多边形填色、不描边，按高度折算过渡
+// 时长（与 web 端 isPatternFillStroke / fillFadeSeconds 一致）。
 function isPatternFillStroke(stroke) {
   if (!stroke) return false;
   if (stroke.type === 'fill') return true;
@@ -28,9 +28,9 @@ function isPatternFillStroke(stroke) {
     && stroke.fill !== 'none';
 }
 
-// 一个笔画的播放时长长度：填色步骤记 0（整块出现、不折算成"生长速度"，多边形
-// 周长不应占时长），普通笔画 = 弧长（新格式优先用转换器预计算的 d 总长
-// stroke.length，曲线弧长比折线弦长更接近真实手感；缺省回退 points 折线弧长）。
+// 一个笔画的静态播放时长长度：填色记 0（其过渡时长动态、依赖 baseSpeed，走
+// getFillPlayLength/getStepLength），普通笔画 = 弧长（新格式优先用转换器预计算的
+// d 总长 stroke.length，曲线弧长比折线弦长更接近真实手感；缺省回退 points 折线弧长）。
 // 与 web 端 getStrokePlayLength 一致。
 function getStrokePlayLength(stroke) {
   if (isPatternFillStroke(stroke)) return 0;
@@ -38,9 +38,16 @@ function getStrokePlayLength(stroke) {
   return getStrokeLength(stroke);
 }
 
-// 计算一个步骤的总长度（所有笔画播放时长长度之和；填色步骤记 0）
-function getStepLength(step) {
-  return step.strokes.reduce((sum, stroke) => sum + getStrokePlayLength(stroke), 0);
+// 计算一个步骤的总播放长度 = 线条弧长 + 填色过渡时长（每条 = fillFadeSeconds*baseSpeed）。
+// 播放推进/步长/进度映射统一用这个（含填色时长）；baseSpeed 仅由线条弧长决定。
+function getStepLength(strokes, baseSpeed) {
+  if (!strokes) return 0;
+  let total = 0;
+  for (let i = 0; i < strokes.length; i++) {
+    const s = strokes[i];
+    total += isPatternFillStroke(s) ? getFillPlayLength(s, baseSpeed) : getStrokePlayLength(s);
+  }
+  return total;
 }
 
 // 画一个填色步骤：viewBox 坐标系，调用方已 apply 变换。
@@ -76,6 +83,122 @@ function renderPatternFillStrokeWithOpacity(ctx, stroke) {
   ctx.save();
   if (opacity < 1) ctx.globalAlpha *= opacity;
   renderPatternFillStroke(ctx, stroke);
+  ctx.restore();
+}
+
+// ---- 填色过渡动画（与 show 页 _fillPattern / _fillPatternSweep、web 端同口径）----
+
+// hex 颜色 → [r,g,b]；非 hex 返回 null（供扫光遮罩构造同色透明端）。
+function hexToRgb(color) {
+  const c = String(color).trim();
+  if (c[0] !== '#') return null;
+  let h = c.slice(1);
+  if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+  if (h.length !== 6) return null;
+  const n = parseInt(h, 16);
+  if (Number.isNaN(n)) return null;
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+// 填色过渡秒数：按色块包围盒高度线性折算（扫光前沿恒定 8 viewBox 单位/秒，限幅 0.15~1.5）。
+const FILL_FADE_SPEED = 8;
+const FILL_FADE_MIN = 0.15;
+const FILL_FADE_MAX = 1.5;
+function fillFadeSeconds(stroke) {
+  const pts = Array.isArray(stroke.points) ? stroke.points : null;
+  let h = 0;
+  if (pts && pts.length >= 2) {
+    let minY = Infinity, maxY = -Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      if (pts[i][1] < minY) minY = pts[i][1];
+      if (pts[i][1] > maxY) maxY = pts[i][1];
+    }
+    h = Math.max(0, maxY - minY);
+  }
+  const s = h / FILL_FADE_SPEED;
+  return Math.max(FILL_FADE_MIN, Math.min(FILL_FADE_MAX, s));
+}
+
+// 填色笔画的播放长度（单位同线条弧长）= 过渡秒数 × 基础速度。
+function getFillPlayLength(stroke, baseSpeed) {
+  if (!isPatternFillStroke(stroke)) return 0;
+  return fillFadeSeconds(stroke) * (baseSpeed || config.MIN_BASE_PLAY_SPEED);
+}
+
+// 淡入式填色：p<1 时整体透明度按 p 由浅到深（progress=1 即整块）。
+function renderPatternFillStrokeWithProgress(ctx, stroke, progress) {
+  const color = stroke.fill || stroke.color;
+  if (!color || color === 'none') return;
+  const p = typeof progress === 'number' ? progress : 1;
+  if (p <= 0) return;
+  const op = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
+  ctx.save();
+  ctx.globalAlpha *= op;
+  if (p < 1) ctx.globalAlpha *= p; // 淡入
+  ctx.fillStyle = color;
+  const path = getStrokePath(ctx, stroke);
+  if (path) {
+    fillStrokePath(ctx, path, stroke.fillRule);
+  } else {
+    const pts = stroke.points || [];
+    if (pts.length >= 3) {
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+// 扫光式填色：p<1 时 clip 到填充路径，在包围盒上画自上而下软边竖向渐变作 alpha 遮罩，
+// 让不透明区从顶部向下扫入；p=1 走整块。非 hex/无 points 时回退淡入式。
+function renderPatternFillStrokeWithSweep(ctx, stroke, progress) {
+  const p = typeof progress === 'number' ? progress : 1;
+  if (p >= 1) { renderPatternFillStrokeWithProgress(ctx, stroke, 1); return; }
+  if (p <= 0) return;
+  const color = stroke.fill || stroke.color;
+  if (!color || color === 'none') return;
+  const pts = stroke.points || [];
+  const rgb = hexToRgb(color);
+  if (pts.length < 2 || !rgb) { renderPatternFillStrokeWithProgress(ctx, stroke, p); return; }
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    if (pts[i][0] < minX) minX = pts[i][0];
+    if (pts[i][0] > maxX) maxX = pts[i][0];
+    if (pts[i][1] < minY) minY = pts[i][1];
+    if (pts[i][1] > maxY) maxY = pts[i][1];
+  }
+  const top = minY, height = Math.max(1, maxY - minY);
+  const front = top + p * height;
+  const band = Math.max(1, height * 0.6);
+  const op = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
+  const r = rgb[0], g = rgb[1], b = rgb[2];
+  ctx.save();
+  ctx.globalAlpha = op;
+  let path = null;
+  try { path = getStrokePath(ctx, stroke); } catch (e) { path = null; }
+  ctx.save();
+  if (path) {
+    try { ctx.clip(path, stroke.fillRule === 'evenodd' ? 'evenodd' : 'nonzero'); }
+    catch (e) { path = null; }
+  }
+  if (!path) {
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.closePath();
+    ctx.clip();
+  }
+  let grad = null;
+  try { grad = ctx.createLinearGradient(0, front - band, 0, front); } catch (e) { grad = null; }
+  if (!grad) { ctx.restore(); ctx.restore(); renderPatternFillStrokeWithProgress(ctx, stroke, p); return; }
+  grad.addColorStop(0, 'rgba(' + r + ',' + g + ',' + b + ',1)');
+  grad.addColorStop(1, 'rgba(' + r + ',' + g + ',' + b + ',0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(minX - 1, top - 1, (maxX - minX) + 2, height + 2);
+  ctx.restore();
   ctx.restore();
 }
 
@@ -939,15 +1062,16 @@ onCategoryTap(e) {
       ctx.translate(offsetX, offsetY);
       ctx.scale(scale, scale);
 
-      // 当前步骤按笔画【长度】映射进度（与 startPlay 同口径）：填色步骤记 0，
-      // 到达即整块出现（playFills 关时整步不画）；纯线条步骤退化为原均分行为。
-      const progresses = this._stepStrokeProgresses(strokes, progress);
+      // 当前步骤按笔画【长度】映射进度（与 startPlay 同口径）：线条=弧长、填色=
+      // 按高度折算过渡时长，填色在自身窗口内 0→1 渐变（扫光揭示）；playFills 关不画。
+      const bs = this._baseSpeedFor(drawing);
+      const progresses = this._stepStrokeProgresses(strokes, progress, bs);
       for (let i = 0; i < totalStrokes; i++) {
         const s = strokes[i];
         const p = progresses[i];
         if (isPatternFillStroke(s)) {
-          // 填色步骤：进度到达（p>=1）才整块出现；未到不画
-          if (p >= 1 && this.data.playFills) renderPatternFillStrokeWithOpacity(ctx, s);
+          // 填色步骤：p 在窗口内 0→1，扫光揭示（与 show 页一致）
+          if (this.data.playFills) renderPatternFillStrokeWithSweep(ctx, s, p);
           continue;
         }
         if (p <= 0) continue;
@@ -1034,7 +1158,7 @@ onCategoryTap(e) {
     // 填色块不是墙（同上方注释），只画线条笔画。progress >= 1 时当前步线条已完整画出。
     const currentStepData = drawing.steps[currentStep];
     if (currentStepData && currentStepData.strokes.length > 0 && progress > 0) {
-      const progresses = this._stepStrokeProgresses(currentStepData.strokes, progress);
+      const progresses = this._stepStrokeProgresses(currentStepData.strokes, progress, this._baseSpeedFor(drawing));
       currentStepData.strokes.forEach((stroke, i) => {
         if (isPatternFillStroke(stroke)) return; // 填色块不是墙
         const p = progresses[i];
@@ -1107,10 +1231,11 @@ onCategoryTap(e) {
     //    填色块是"色块"不是"线条"，不参与改色拾取（同 web 端）。
     const { scale, offsetX, offsetY } = this.getTransform();
     const topStep = Math.min(currentStep, drawing.steps.length - 1);
+    const bs = this._baseSpeedFor(drawing);
     for (let si = topStep; si >= 0; si--) {
       const step = drawing.steps[si];
       if (!step) continue;
-      const progresses = this._stepStrokeProgresses(step.strokes, si === currentStep ? progress : 1);
+      const progresses = this._stepStrokeProgresses(step.strokes, si === currentStep ? progress : 1, bs);
       for (let li = step.strokes.length - 1; li >= 0; li--) {
         const stroke = step.strokes[li];
         if (!stroke || stroke.points.length < 2) continue;
@@ -1638,18 +1763,38 @@ onCategoryTap(e) {
     return length;
   },
 
-  // 当前步骤内各笔画的进度（0~1 数组），与 startPlay 的播放口径一致（按笔画
-  // 播放时长长度映射，填色步骤记 0）。供 drawOutlineLayer / buildUnderlay /
-  // 导出共用，保证"屏幕所见 = 墙 = 播放进度"严格一致（同 web 端 getStepStrokesProgress）。
-  _stepStrokeProgresses(strokes, stepProgress) {
+  // 基础速度只按线条弧长自适应（不含填色过渡时长，避免与填色时长循环依赖）。
+  // 按 drawing 引用缓存（每帧 drawOutlineLayer 复用），drawing 变化才重算。
+  _baseSpeedFor(drawing) {
+    if (!drawing) return config.MIN_BASE_PLAY_SPEED;
+    if (this._bsDrawing !== drawing) {
+      let t = 0;
+      for (const st of drawing.steps) {
+        for (const s of st.strokes) {
+          if (isPatternFillStroke(s)) continue;
+          t += typeof s.length === 'number' && s.length > 0 ? s.length : getStrokeLength(s);
+        }
+      }
+      this._bsBase = config.adaptiveBaseSpeed(t);
+      this._bsDrawing = drawing;
+    }
+    return this._bsBase;
+  },
+
+  // 当前步骤内各笔画的进度（0~1 数组），与 startPlay 的播放口径一致（线条=弧长、
+  // 填色=按高度折算过渡秒数×baseSpeed）。供 drawOutlineLayer / 墙 / 改色 / 导出共用，
+  // 保证"屏幕所见 = 墙 = 播放进度"严格一致（同 web 端 / show 端）。
+  _stepStrokeProgresses(strokes, stepProgress, baseSpeed) {
     const n = strokes.length;
     if (stepProgress >= 1) return strokes.map(() => 1);
     if (stepProgress <= 0) return strokes.map(() => 0);
 
-    const lengths = strokes.map(s => getStrokePlayLength(s));
+    const lengths = strokes.map(s =>
+      isPatternFillStroke(s) ? getFillPlayLength(s, baseSpeed) : getStrokePlayLength(s)
+    );
     const totalLength = lengths.reduce((a, b) => a + b, 0);
     if (totalLength === 0) {
-      // 零长度步骤（纯填色）：按数量均分
+      // 零长度步骤：按数量均分
       const sp = stepProgress * n;
       return strokes.map((_, i) => Math.max(0, Math.min(1, sp - i)));
     }
@@ -1742,14 +1887,12 @@ onCategoryTap(e) {
   startPlay() {
     const { speed, loopCurrentStep, drawing } = this.data;
 
-    // 计算所有步骤的总长度
-    const stepLengths = drawing.steps.map(step => getStepLength(step));
-    const totalLength = stepLengths.reduce((sum, len) => sum + len, 0);
+    // baseSpeed 只按线条弧长算（不含填色时长）；步长含填色过渡时长（按高度折算）
+    const bs = this._baseSpeedFor(drawing);
+    const stepLengths = drawing.steps.map(step => getStepLength(step.strokes, bs));
 
-    // 基础速度：按素材总弧长自适应（简笔画→下限100，密排线→上限300），口径同 web 端
-    const basePixelsPerSecond = config.adaptiveBaseSpeed(totalLength);
     const interval = 50; // 50ms 间隔
-    const pixelsPerInterval = (basePixelsPerSecond * speed) * (interval / 1000);
+    const pixelsPerInterval = (bs * speed) * (interval / 1000);
 
     this.playTimer = setInterval(() => {
       const { currentStep, progress, totalSteps } = this.data;
@@ -2388,13 +2531,13 @@ onCategoryTap(e) {
     ctx.save();
     ctx.translate(offsetX, offsetY);
     ctx.scale(scale, scale);
-    // 与 drawOutlineLayer 同口径（按笔画长度映射，填色步骤记 0、到达即整块出现）
-    const progresses = this._stepStrokeProgresses(strokes, progress);
+    // 与 drawOutlineLayer 同口径（线条=弧长、填色=按高度折算过渡时长）
+    const progresses = this._stepStrokeProgresses(strokes, progress, this._baseSpeedFor(drawing));
     for (let i = 0; i < totalStrokes; i++) {
       const s = strokes[i];
       const p = progresses[i];
       if (isPatternFillStroke(s)) {
-        if (p >= 1 && this.data.playFills) renderPatternFillStrokeWithOpacity(ctx, s);
+        if (this.data.playFills) renderPatternFillStrokeWithSweep(ctx, s, p);
         continue;
       }
       if (p <= 0) continue;

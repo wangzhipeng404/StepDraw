@@ -903,9 +903,9 @@ function processLineArt(data, width, height) {
 
   var steps = buildLineSteps(paths, width, height);
 
-  // 涂色本场景：先填充实心色块（红日等彩色块按原色、涂满黑的块填黑），再画线稿轮廓
+  // 涂色本场景：先画线稿轮廓（播放动画自然顺序），最后填充实心色块
   var fills = extractSolidFills(data, width, height);
-  var allSteps = [];
+  var allSteps = steps.slice();
   if (fills.length > 0) {
     var strokes = [];
     for (var fi = 0; fi < fills.length; fi++) {
@@ -923,12 +923,8 @@ function processLineArt(data, width, height) {
         opacity: 1
       });
     }
-    allSteps.push({ id: 1, tip: '填充色块', strokes: strokes });
+    allSteps.push({ id: allSteps.length + 1, tip: '填充色块', strokes: strokes });
   }
-  for (var si = 0; si < steps.length; si++) allSteps.push(steps[si]);
-
-  // 统一重排 step id（填充步前置后，保证 id 连续、从 1 开始）
-  for (var ri = 0; ri < allSteps.length; ri++) allSteps[ri].id = ri + 1;
 
   return {
     viewBox: [0, 0, width, height],

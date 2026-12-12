@@ -1162,9 +1162,9 @@ export function processLineArt(
   // 生成步骤
   const steps = buildLineSteps(paths, width, height);
 
-  // 涂色本场景：先填充实心色块（红日等彩色块按原色、涂满黑的块填黑），再画线稿轮廓
+  // 涂色本场景：先画线稿轮廓（播放动画自然顺序），最后填充实心色块
   const fills = extractSolidFills(imageData.data, width, height);
-  const allSteps: Step[] = [];
+  const allSteps: Step[] = [...steps];
   if (fills.length > 0) {
     const strokes: Stroke[] = fills.map((f) => {
       const closed: Array<[number, number]> = [...f.points, f.points[0]];
@@ -1180,12 +1180,8 @@ export function processLineArt(
         opacity: 1,
       };
     });
-    allSteps.push({ id: 1, tip: '填充色块', strokes });
+    allSteps.push({ id: allSteps.length + 1, tip: '填充色块', strokes });
   }
-  for (const s of steps) allSteps.push(s);
-
-  // 统一重排 step id（填充步前置后，保证 id 连续、从 1 开始）
-  allSteps.forEach((s, i) => { s.id = i + 1; });
 
   return {
     viewBox: [0, 0, width, height],
