@@ -29,6 +29,15 @@ var PURELINE_LIGHT_FRAC_MIN = 0.6; // 近白像素占比下限（大片留白才
 var PURELINE_MID_FRAC_MAX = 0.12; // 中间灰占比上限（>0.12 视为灰度草图，走 Canny）
 var PURELINE_DARK_FRAC_MIN = 0.004; // 深色占比下限（防整张近白空图误判）
 
+// 线稿管线里的"实心色块"填充（涂色本场景：黑线轮廓 + 少数实心色块，如红日）。
+// 判据：彩色块按饱和度取色；黑色块须"实心"（3x3 腐蚀后仍有相当像素存活），
+// 密集的细线网（如棕榈枝叶）腐蚀后所剩无几，不会被误判成实心块。
+var FILL_SAT_MIN = 50; // 饱和度下限：>=此值视为彩色
+var FILL_DARK_GRAY = 160; // 灰度下限：低于此值视为深色（与中心线阈值一致）
+var FILL_MIN_ENCLOSED_FRAC = 0.0008; // 外轮廓包围面积下限（占整图比例）
+var FILL_COL_FILL_MIN = 0.6; // 彩色块实色度下限（实际像素/包围面积）
+var FILL_EROSION_SURVIVAL = 0.5; // 黑色块实心判定：3x3 腐蚀存活像素 / 包围面积
+
 // 路径追踪：最短路径长度 / RDP 简化容差 / 最短保留点列
 var TRACE_MIN_LENGTH = 6;
 var SIMPLIFY_EPSILON = 1.8;
@@ -562,6 +571,210 @@ function sortPathsByDrawingOrder(paths) {
   return result;
 }
 
+// ==================== 实心色块填充（涂色本场景） ====================
+
+var FILL_DIRS = [
+  [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1]
+];
+
+function fillRgbToHex(r, g, b) {
+  function c(v) { return Math.max(0, Math.min(255, Math.round(v))); }
+  return '#' + ((1 << 24) + (c(r) << 16) + (c(g) << 8) + c(b)).toString(16).slice(1);
+}
+
+// 折线 -> SVG path 指令串（供播放器 Path2D 正确填充/扫光揭示；points 作 Path2D 失败回退）
+function fillPointsToD(pts, closed) {
+  if (pts.length === 0) return '';
+  function f(v) { return (Math.round(v * 100) / 100).toString(); }
+  var d = 'M ' + f(pts[0][0]) + ',' + f(pts[0][1]);
+  for (var i = 1; i < pts.length; i++) d += ' L ' + f(pts[i][0]) + ',' + f(pts[i][1]);
+  if (closed) d += ' Z';
+  return d;
+}
+
+function fillPolylineLength(pts, closed) {
+  var len = 0;
+  var m = closed ? pts.length : pts.length - 1;
+  for (var i = 0; i < m; i++) {
+    var a = pts[i], b = pts[(i + 1) % pts.length];
+    len += Math.sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]));
+  }
+  return len;
+}
+
+function fillPolygonArea(pts) {
+  var m = pts.length;
+  if (m < 3) return 0;
+  var s = 0;
+  for (var i = 0; i < m; i++) {
+    var a = pts[i], b = pts[(i + 1) % m];
+    s += a[0] * b[1] - b[0] * a[1];
+  }
+  return Math.abs(s) / 2;
+}
+
+function fillRdp(pts, eps) {
+  if (pts.length <= 2) return pts;
+  var x0 = pts[0][0], y0 = pts[0][1];
+  var x1 = pts[pts.length - 1][0], y1 = pts[pts.length - 1][1];
+  var dx = x1 - x0, dy = y1 - y0;
+  var l2 = dx * dx + dy * dy;
+  var md = 0, mi = 0;
+  for (var i = 1; i < pts.length - 1; i++) {
+    var t = 0;
+    if (l2 > 0) t = Math.max(0, Math.min(1, ((pts[i][0] - x0) * dx + (pts[i][1] - y0) * dy) / l2));
+    var px = x0 + t * dx, py = y0 + t * dy;
+    var d = Math.sqrt((pts[i][0] - px) * (pts[i][0] - px) + (pts[i][1] - py) * (pts[i][1] - py));
+    if (d > md) { md = d; mi = i; }
+  }
+  if (md > eps) {
+    var a = fillRdp(pts.slice(0, mi + 1), eps);
+    var b = fillRdp(pts.slice(mi), eps);
+    a.pop();
+    return a.concat(b);
+  }
+  return [pts[0], pts[pts.length - 1]];
+}
+
+function fillTraceContour(mask, w, h, start) {
+  var sx = start % w, sy = (start - sx) / w;
+  var contour = [];
+  var cx = sx, cy = sy;
+  var bdir = 0;
+  for (var d0 = 0; d0 < 8; d0++) {
+    var nx0 = cx + FILL_DIRS[d0][0], ny0 = cy + FILL_DIRS[d0][1];
+    if (nx0 < 0 || ny0 < 0 || nx0 >= w || ny0 >= h || !mask[ny0 * w + nx0]) { bdir = d0; break; }
+  }
+  var maxSteps = Math.max(64, w * h * 4);
+  for (var s = 0; s < maxSteps; s++) {
+    contour.push([cx, cy]);
+    var found = -1;
+    for (var k = 0; k < 8; k++) {
+      var d = (bdir + 1 + k) % 8;
+      var nx = cx + FILL_DIRS[d][0], ny = cy + FILL_DIRS[d][1];
+      if (nx >= 0 && ny >= 0 && nx < w && ny < h && mask[ny * w + nx]) { found = d; break; }
+    }
+    if (found < 0) break;
+    var bd = (found + 7) % 8;
+    var bx = cx + FILL_DIRS[bd][0], by = cy + FILL_DIRS[bd][1];
+    cx += FILL_DIRS[found][0];
+    cy += FILL_DIRS[found][1];
+    var nd = -1;
+    for (var i = 0; i < 8; i++) {
+      if (FILL_DIRS[i][0] === bx - cx && FILL_DIRS[i][1] === by - cy) { nd = i; break; }
+    }
+    bdir = nd >= 0 ? nd : (found + 6) % 8;
+    if (cx === sx && cy === sy) break;
+  }
+  return contour;
+}
+
+/**
+ * 从线稿图的深色/彩色像素中提取"实心色块"（涂色本里的实心填充区，如红日、涂满黑的船帆）。
+ * 彩色块按饱和度取原色；黑色块须"实心"（3x3 腐蚀存活比 > FILL_EROSION_SURVIVAL）。
+ * 空心轮廓（车身、车轮）不填。
+ * @returns {Array<{points:Array<[number,number]>, color:string}>}
+ */
+function extractSolidFills(data, width, height) {
+  var n = width * height;
+  var colMask = new Uint8Array(n);
+  var darkMask = new Uint8Array(n);
+
+  for (var i = 0; i < n; i++) {
+    var p = i * 4;
+    var r = data[p], g = data[p + 1], b = data[p + 2];
+    var mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    if (mx - mn >= FILL_SAT_MIN) {
+      colMask[i] = 1;
+    } else {
+      var gr = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (gr < FILL_DARK_GRAY) darkMask[i] = 1;
+    }
+  }
+
+  var minEnclosed = Math.round(n * FILL_MIN_ENCLOSED_FRAC);
+  var fills = [];
+
+  function process(mask, kind) {
+    var comp = new Int32Array(n);
+    var stack = new Int32Array(n);
+    var count = 0;
+
+    for (var s0 = 0; s0 < n; s0++) {
+      if (!mask[s0] || comp[s0] !== 0) continue;
+      count++;
+      var sp = 0;
+      stack[sp++] = s0;
+      comp[s0] = count;
+      var area = 0;
+      while (sp > 0) {
+        var q0 = stack[--sp];
+        area++;
+        var qx = q0 % width, qy = (q0 - qx) / width;
+        for (var dy = -1; dy <= 1; dy++) {
+          var yy = qy + dy;
+          if (yy < 0 || yy >= height) continue;
+          var row = yy * width;
+          for (var dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            var xx = qx + dx;
+            if (xx < 0 || xx >= width) continue;
+            var q = row + xx;
+            if (mask[q] && comp[q] === 0) { comp[q] = count; stack[sp++] = q; }
+          }
+        }
+      }
+      if (area < minEnclosed) continue;
+
+      var contour = fillTraceContour(mask, width, height, s0);
+      if (contour.length < 4) continue;
+      var enc = fillPolygonArea(contour);
+      if (enc < minEnclosed) continue;
+
+      var solid;
+      if (kind === 'colored') {
+        var fr = 0;
+        for (var j0 = 0; j0 < n; j0++) if (comp[j0] === count) fr++;
+        solid = Math.min(1, fr / enc) > FILL_COL_FILL_MIN;
+      } else {
+        var surv = 0;
+        for (var y = 1; y < height - 1; y++) {
+          for (var x = 1; x < width - 1; x++) {
+            var idx = y * width + x;
+            if (comp[idx] !== count) continue;
+            var all = true;
+            for (var ey = -1; ey <= 1 && all; ey++) {
+              for (var ex = -1; ex <= 1; ex++) {
+                if (!mask[idx + ey * width + ex]) { all = false; break; }
+              }
+            }
+            if (all) surv++;
+          }
+        }
+        solid = surv / enc > FILL_EROSION_SURVIVAL;
+      }
+      if (!solid) continue;
+
+      var mr = 0, mg = 0, mb = 0, cnt = 0;
+      for (var j1 = 0; j1 < n; j1++) {
+        if (comp[j1] !== count) continue;
+        var pp = j1 * 4;
+        mr += data[pp]; mg += data[pp + 1]; mb += data[pp + 2]; cnt++;
+      }
+      if (cnt === 0) continue;
+      var color = kind === 'colored' ? fillRgbToHex(mr / cnt, mg / cnt, mb / cnt) : '#111111';
+
+      var pts = fillRdp(contour, 0.6);
+      if (pts.length < 3) continue;
+      fills.push({ points: pts, color: color });
+    }
+  }
+
+  process(colMask, 'colored');
+  process(darkMask, 'dark');
+  return fills;
+}
+
 // ==================== 生成步骤 ====================
 
 /**
@@ -690,9 +903,36 @@ function processLineArt(data, width, height) {
 
   var steps = buildLineSteps(paths, width, height);
 
+  // 涂色本场景：先填充实心色块（红日等彩色块按原色、涂满黑的块填黑），再画线稿轮廓
+  var fills = extractSolidFills(data, width, height);
+  var allSteps = [];
+  if (fills.length > 0) {
+    var strokes = [];
+    for (var fi = 0; fi < fills.length; fi++) {
+      var closedPts = fills[fi].points.slice();
+      closedPts.push(fills[fi].points[0]);
+      strokes.push({
+        width: 0,
+        color: 'none',
+        fill: fills[fi].color,
+        type: 'fill',
+        fillRule: 'nonzero',
+        points: closedPts,
+        d: fillPointsToD(closedPts, true),
+        length: Math.round(fillPolylineLength(closedPts, true) * 100) / 100,
+        opacity: 1
+      });
+    }
+    allSteps.push({ id: 1, tip: '填充色块', strokes: strokes });
+  }
+  for (var si = 0; si < steps.length; si++) allSteps.push(steps[si]);
+
+  // 统一重排 step id（填充步前置后，保证 id 连续、从 1 开始）
+  for (var ri = 0; ri < allSteps.length; ri++) allSteps[ri].id = ri + 1;
+
   return {
     viewBox: [0, 0, width, height],
-    steps: steps
+    steps: allSteps
   };
 }
 

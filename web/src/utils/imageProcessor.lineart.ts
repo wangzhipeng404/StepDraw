@@ -54,6 +54,15 @@ const LINE_WIDTHS = [1.2, 1.2, 1.0, 1.0, 0.9, 0.9, 0.8, 0.8];
 
 const LINE_COLOR = '#333333';
 
+// 线稿管线里的"实心色块"填充（涂色本场景：黑线轮廓 + 少数实心色块，如红日）。
+// 判据：彩色块按饱和度取色；黑色块须"实心"（3x3 腐蚀后仍有相当像素存活），
+// 密集的细线网（如棕榈枝叶）腐蚀后所剩无几，不会被误判成实心块。
+const FILL_SAT_MIN = 50; // 饱和度下限：>=此值视为彩色
+const FILL_DARK_GRAY = 160; // 灰度下限：低于此值视为深色（与中心线阈值一致）
+const FILL_MIN_ENCLOSED_FRAC = 0.0008; // 外轮廓包围面积下限（占整图比例）
+const FILL_COL_FILL_MIN = 0.6; // 彩色块实色度下限（实际像素/包围面积）
+const FILL_EROSION_SURVIVAL = 0.5; // 黑色块实心判定：3x3 腐蚀存活像素 / 包围面积
+
 const LINE_STEP_LABELS = [
   '勾勒主要轮廓',
   '绘制大体结构',
@@ -773,6 +782,241 @@ function sortPathsByDrawingOrder(paths: Pt[][]): Pt[][] {
   return result;
 }
 
+// ==================== 实心色块填充（涂色本场景） ====================
+
+const FILL_DIRS: Array<[number, number]> = [
+  [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1],
+];
+
+function fillRgbToHex(r: number, g: number, b: number): string {
+  const c = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
+  return '#' + ((1 << 24) + (c(r) << 16) + (c(g) << 8) + c(b)).toString(16).slice(1);
+}
+
+// 折线 -> SVG path 指令串（与 fill 管线一致，供播放器 Path2D 正确填充/挖洞/扫光揭示）
+function fillPointsToD(pts: Array<[number, number]>, closed: boolean): string {
+  if (pts.length === 0) return '';
+  const f = (v: number) => (Math.round(v * 100) / 100).toString();
+  let d = `M ${f(pts[0][0])},${f(pts[0][1])}`;
+  for (let i = 1; i < pts.length; i++) d += ` L ${f(pts[i][0])},${f(pts[i][1])}`;
+  if (closed) d += ' Z';
+  return d;
+}
+
+function fillPolylineLength(pts: Array<[number, number]>, closed: boolean): number {
+  let len = 0;
+  const m = closed ? pts.length : pts.length - 1;
+  for (let i = 0; i < m; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    len += Math.hypot(b[0] - a[0], b[1] - a[1]);
+  }
+  return len;
+}
+
+function fillPolygonArea(pts: Array<[number, number]>): number {
+  const m = pts.length;
+  if (m < 3) return 0;
+  let s = 0;
+  for (let i = 0; i < m; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % m];
+    s += a[0] * b[1] - b[0] * a[1];
+  }
+  return Math.abs(s) / 2;
+}
+
+function fillRdp(pts: Array<[number, number]>, eps: number): Array<[number, number]> {
+  if (pts.length <= 2) return pts;
+  const [x0, y0] = pts[0];
+  const [x1, y1] = pts[pts.length - 1];
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const l2 = dx * dx + dy * dy;
+  let md = 0;
+  let mi = 0;
+  for (let i = 1; i < pts.length - 1; i++) {
+    let t = 0;
+    if (l2 > 0) t = Math.max(0, Math.min(1, ((pts[i][0] - x0) * dx + (pts[i][1] - y0) * dy) / l2));
+    const px = x0 + t * dx;
+    const py = y0 + t * dy;
+    const d = Math.hypot(pts[i][0] - px, pts[i][1] - py);
+    if (d > md) { md = d; mi = i; }
+  }
+  if (md > eps) {
+    const a = fillRdp(pts.slice(0, mi + 1), eps);
+    const b = fillRdp(pts.slice(mi), eps);
+    return a.slice(0, -1).concat(b);
+  }
+  return [pts[0], pts[pts.length - 1]];
+}
+
+// Moore 邻域外轮廓（起点取连通域最上最左像素，回到起点即闭合、不重复压入）
+function fillTraceContour(
+  mask: Uint8Array,
+  w: number,
+  h: number,
+  start: number
+): Array<[number, number]> {
+  const sx = start % w;
+  const sy = (start - sx) / w;
+  const contour: Array<[number, number]> = [];
+  let cx = sx;
+  let cy = sy;
+  // 起始背景方向：取一个非前景方向
+  let bdir = 0;
+  for (let d = 0; d < 8; d++) {
+    const nx = cx + FILL_DIRS[d][0];
+    const ny = cy + FILL_DIRS[d][1];
+    if (nx < 0 || ny < 0 || nx >= w || ny >= h || !mask[ny * w + nx]) { bdir = d; break; }
+  }
+  const maxSteps = Math.max(64, w * h * 4);
+  for (let s = 0; s < maxSteps; s++) {
+    contour.push([cx, cy]);
+    let found = -1;
+    for (let k = 0; k < 8; k++) {
+      const d = (bdir + 1 + k) % 8;
+      const nx = cx + FILL_DIRS[d][0];
+      const ny = cy + FILL_DIRS[d][1];
+      if (nx >= 0 && ny >= 0 && nx < w && ny < h && mask[ny * w + nx]) { found = d; break; }
+    }
+    if (found < 0) break;
+    const bd = (found + 7) % 8;
+    const bx = cx + FILL_DIRS[bd][0];
+    const by = cy + FILL_DIRS[bd][1];
+    cx += FILL_DIRS[found][0];
+    cy += FILL_DIRS[found][1];
+    let nd = -1;
+    for (let i = 0; i < 8; i++) {
+      if (FILL_DIRS[i][0] === bx - cx && FILL_DIRS[i][1] === by - cy) { nd = i; break; }
+    }
+    bdir = nd >= 0 ? nd : (found + 6) % 8;
+    if (cx === sx && cy === sy) break;
+  }
+  return contour;
+}
+
+interface FillRegion { points: Array<[number, number]>; color: string; }
+
+/**
+ * 从线稿图的深色/彩色像素中提取"实心色块"（涂色本里的实心填充区，如红日、涂满黑的船帆）。
+ * 判据：彩色块按饱和度取原色；黑色块须"实心"——3x3 腐蚀后仍有 >=FILL_EROSION_SURVIVAL
+ * 比例的像素存活，密集细线网腐蚀后所剩无几，不会被误判。空心轮廓（车身、车轮）不填。
+ */
+function extractSolidFills(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number
+): FillRegion[] {
+  const n = width * height;
+  const colMask = new Uint8Array(n);
+  const darkMask = new Uint8Array(n);
+
+  for (let i = 0; i < n; i++) {
+    const p = i * 4;
+    const r = data[p];
+    const g = data[p + 1];
+    const b = data[p + 2];
+    const mx = r > g ? (r > b ? r : b) : g > b ? g : b;
+    const mn = r < g ? (r < b ? r : b) : g < b ? g : b;
+    if (mx - mn >= FILL_SAT_MIN) {
+      colMask[i] = 1;
+    } else {
+      const gr = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (gr < FILL_DARK_GRAY) darkMask[i] = 1;
+    }
+  }
+
+  const minEnclosed = Math.round(n * FILL_MIN_ENCLOSED_FRAC);
+  const fills: FillRegion[] = [];
+
+  const process = (mask: Uint8Array, kind: 'colored' | 'dark') => {
+    const comp = new Int32Array(n);
+    const stack = new Int32Array(n);
+    let count = 0;
+    const minArea = Math.max(1, minEnclosed);
+
+    for (let i = 0; i < n; i++) {
+      if (!mask[i] || comp[i] !== 0) continue;
+      count++;
+      let sp = 0;
+      stack[sp++] = i;
+      comp[i] = count;
+      let area = 0;
+      while (sp > 0) {
+        const p = stack[--sp];
+        area++;
+        const x = p % width;
+        const y = (p - x) / width;
+        for (let dy = -1; dy <= 1; dy++) {
+          const yy = y + dy;
+          if (yy < 0 || yy >= height) continue;
+          const row = yy * width;
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const xx = x + dx;
+            if (xx < 0 || xx >= width) continue;
+            const q = row + xx;
+            if (mask[q] && comp[q] === 0) { comp[q] = count; stack[sp++] = q; }
+          }
+        }
+      }
+      if (area < minArea) continue;
+
+      const contour = fillTraceContour(mask, width, height, i);
+      if (contour.length < 4) continue;
+      const enc = fillPolygonArea(contour);
+      if (enc < minEnclosed) continue;
+
+      // 实色度：实际像素 / 外轮廓包围面积
+      let fillRatio = 0;
+      for (let j = 0; j < n; j++) if (comp[j] === count) fillRatio++;
+      fillRatio = Math.min(1, fillRatio / enc);
+
+      let solid: boolean;
+      if (kind === 'colored') {
+        solid = fillRatio > FILL_COL_FILL_MIN;
+      } else {
+        // 黑色块：3x3 腐蚀存活像素 / 包围面积
+        let surv = 0;
+        for (let y = 1; y < height - 1; y++) {
+          for (let x = 1; x < width - 1; x++) {
+            const idx = y * width + x;
+            if (comp[idx] !== count) continue;
+            let all = true;
+            for (let dy = -1; dy <= 1 && all; dy++) {
+              for (let dx = -1; dx <= 1; dx++) {
+                if (!mask[idx + dy * width + dx]) { all = false; break; }
+              }
+            }
+            if (all) surv++;
+          }
+        }
+        solid = surv / enc > FILL_EROSION_SURVIVAL;
+      }
+      if (!solid) continue;
+
+      // 取色
+      let mr = 0, mg = 0, mb = 0, cnt = 0;
+      for (let j = 0; j < n; j++) {
+        if (comp[j] !== count) continue;
+        const p = j * 4;
+        mr += data[p]; mg += data[p + 1]; mb += data[p + 2]; cnt++;
+      }
+      if (cnt === 0) continue;
+      const color = kind === 'colored' ? fillRgbToHex(mr / cnt, mg / cnt, mb / cnt) : '#111111';
+
+      let pts = fillRdp(contour, 0.6);
+      if (pts.length < 3) continue;
+      fills.push({ points: pts, color });
+    }
+  };
+
+  process(colMask, 'colored');
+  process(darkMask, 'dark');
+  return fills;
+}
+
 // ==================== 生成步骤 ====================
 
 /**
@@ -918,8 +1162,33 @@ export function processLineArt(
   // 生成步骤
   const steps = buildLineSteps(paths, width, height);
 
+  // 涂色本场景：先填充实心色块（红日等彩色块按原色、涂满黑的块填黑），再画线稿轮廓
+  const fills = extractSolidFills(imageData.data, width, height);
+  const allSteps: Step[] = [];
+  if (fills.length > 0) {
+    const strokes: Stroke[] = fills.map((f) => {
+      const closed: Array<[number, number]> = [...f.points, f.points[0]];
+      return {
+        width: 0,
+        color: 'none',
+        fill: f.color,
+        type: 'fill',
+        fillRule: 'nonzero',
+        points: closed,
+        d: fillPointsToD(closed, true),
+        length: Math.round(fillPolylineLength(closed, true) * 100) / 100,
+        opacity: 1,
+      };
+    });
+    allSteps.push({ id: 1, tip: '填充色块', strokes });
+  }
+  for (const s of steps) allSteps.push(s);
+
+  // 统一重排 step id（填充步前置后，保证 id 连续、从 1 开始）
+  allSteps.forEach((s, i) => { s.id = i + 1; });
+
   return {
     viewBox: [0, 0, width, height],
-    steps,
+    steps: allSteps,
   };
 }
