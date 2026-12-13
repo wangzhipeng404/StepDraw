@@ -430,6 +430,20 @@
       "dir": "ai/anime"
     },
     {
+      "id": "ai/scenery",
+      "name": "简笔风景",
+      "emoji": "🏞️",
+      "count": 10,
+      "dir": "ai/scenery"
+    },
+    {
+      "id": "ai/chibi",
+      "name": "Q版头像",
+      "emoji": "🎀",
+      "count": 6,
+      "dir": "ai/chibi"
+    },
+    {
       "id": "landspace",
       "name": "风景",
       "emoji": "🏞️",
