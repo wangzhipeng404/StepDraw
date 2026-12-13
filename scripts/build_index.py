@@ -38,6 +38,7 @@ GROUPS = [
     {"id": "simple",        "name": "简笔画", "emoji": "🖊️"},
     {"id": "painting",      "name": "油画",   "emoji": "🖌️"},
     {"id": "featured",      "name": "综合",   "emoji": "✨"},
+    {"id": "ai",            "name": "AI绘画", "emoji": "🤖"},
     {"id": "linedrawer",    "name": "漫画",   "emoji": "🎭"},
     {"id": "animals",       "name": "动物",   "emoji": "🦁"},
     {"id": "plants",        "name": "植物",   "emoji": "🌿"},

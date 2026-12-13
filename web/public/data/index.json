@@ -22,6 +22,11 @@
       "emoji": "✨"
     },
     {
+      "id": "ai",
+      "name": "AI绘画",
+      "emoji": "🤖"
+    },
+    {
       "id": "linedrawer",
       "name": "漫画",
       "emoji": "🎭"
@@ -388,6 +393,41 @@
       "emoji": "✨",
       "count": 45,
       "dir": "featured"
+    },
+    {
+      "id": "ai/plants",
+      "name": "植物",
+      "emoji": "🌿",
+      "count": 10,
+      "dir": "ai/plants"
+    },
+    {
+      "id": "ai/animals",
+      "name": "动物",
+      "emoji": "🐾",
+      "count": 10,
+      "dir": "ai/animals"
+    },
+    {
+      "id": "ai/buildings",
+      "name": "建筑",
+      "emoji": "🏰",
+      "count": 10,
+      "dir": "ai/buildings"
+    },
+    {
+      "id": "ai/people",
+      "name": "人物",
+      "emoji": "🧑",
+      "count": 10,
+      "dir": "ai/people"
+    },
+    {
+      "id": "ai/anime",
+      "name": "二次元",
+      "emoji": "🌸",
+      "count": 10,
+      "dir": "ai/anime"
     },
     {
       "id": "landspace",
