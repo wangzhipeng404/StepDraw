@@ -7,7 +7,7 @@
     256,
     256
   ],
-  "count": 12,
+  "count": 11,
   "items": [
     {
       "id": "Anime_girl",
@@ -84,13 +84,6 @@
       "name": "星空魔女",
       "thumbnail": "ai/anime/Star_witch.png",
       "difficulty": 2,
-      "stepCount": 34
-    },
-    {
-      "id": "Moon_qin",
-      "name": "月夜琴师",
-      "thumbnail": "ai/anime/Moon_qin.png",
-      "difficulty": 3,
       "stepCount": 34
     }
   ],
