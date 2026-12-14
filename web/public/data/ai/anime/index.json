@@ -7,7 +7,7 @@
     256,
     256
   ],
-  "count": 11,
+  "count": 12,
   "items": [
     {
       "id": "Anime_girl",
@@ -85,6 +85,13 @@
       "thumbnail": "ai/anime/Star_witch.png",
       "difficulty": 2,
       "stepCount": 34
+    },
+    {
+      "id": "Flower_girl",
+      "name": "花间少女",
+      "thumbnail": "ai/anime/Flower_girl.png",
+      "difficulty": 2,
+      "stepCount": 32
     }
   ],
   "emoji": "🌸"
