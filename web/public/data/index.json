@@ -59,6 +59,55 @@
   ],
   "categories": [
     {
+      "id": "ai/animals",
+      "name": "动物",
+      "emoji": "🐾",
+      "count": 10,
+      "dir": "ai/animals"
+    },
+    {
+      "id": "ai/anime",
+      "name": "二次元",
+      "emoji": "🌸",
+      "count": 10,
+      "dir": "ai/anime"
+    },
+    {
+      "id": "ai/buildings",
+      "name": "建筑",
+      "emoji": "🏰",
+      "count": 10,
+      "dir": "ai/buildings"
+    },
+    {
+      "id": "ai/chibi",
+      "name": "Q版头像",
+      "emoji": "",
+      "count": 6,
+      "dir": "ai/chibi"
+    },
+    {
+      "id": "ai/people",
+      "name": "人物",
+      "emoji": "🧑",
+      "count": 10,
+      "dir": "ai/people"
+    },
+    {
+      "id": "ai/plants",
+      "name": "植物",
+      "emoji": "🌿",
+      "count": 10,
+      "dir": "ai/plants"
+    },
+    {
+      "id": "ai/scenery",
+      "name": "简笔风景",
+      "emoji": "",
+      "count": 10,
+      "dir": "ai/scenery"
+    },
+    {
       "id": "animals",
       "name": "动物",
       "emoji": "🦁",
@@ -395,55 +444,6 @@
       "dir": "featured"
     },
     {
-      "id": "ai/plants",
-      "name": "植物",
-      "emoji": "🌿",
-      "count": 10,
-      "dir": "ai/plants"
-    },
-    {
-      "id": "ai/animals",
-      "name": "动物",
-      "emoji": "🐾",
-      "count": 10,
-      "dir": "ai/animals"
-    },
-    {
-      "id": "ai/buildings",
-      "name": "建筑",
-      "emoji": "🏰",
-      "count": 10,
-      "dir": "ai/buildings"
-    },
-    {
-      "id": "ai/people",
-      "name": "人物",
-      "emoji": "🧑",
-      "count": 10,
-      "dir": "ai/people"
-    },
-    {
-      "id": "ai/anime",
-      "name": "二次元",
-      "emoji": "🌸",
-      "count": 10,
-      "dir": "ai/anime"
-    },
-    {
-      "id": "ai/scenery",
-      "name": "简笔风景",
-      "emoji": "🏞️",
-      "count": 10,
-      "dir": "ai/scenery"
-    },
-    {
-      "id": "ai/chibi",
-      "name": "Q版头像",
-      "emoji": "🎀",
-      "count": 6,
-      "dir": "ai/chibi"
-    },
-    {
       "id": "landspace",
       "name": "风景",
       "emoji": "🏞️",
@@ -470,6 +470,13 @@
       "emoji": "",
       "count": 133,
       "dir": "painting/动物乐园"
+    },
+    {
+      "id": "painting/梵高风格",
+      "name": "梵高风格",
+      "emoji": "",
+      "count": 1,
+      "dir": "painting/梵高风格"
     },
     {
       "id": "painting/治愈系风景",

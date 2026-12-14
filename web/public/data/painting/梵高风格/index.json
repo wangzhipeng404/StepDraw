@@ -1,0 +1,20 @@
+{
+  "category": "painting/梵高风格",
+  "name": "梵高风格",
+  "viewBox": [
+    0,
+    0,
+    512,
+    512
+  ],
+  "count": 1,
+  "items": [
+    {
+      "id": "梵高_星空",
+      "name": "星月夜",
+      "thumbnail": "painting/梵高风格/梵高_星空.png",
+      "difficulty": 3,
+      "stepCount": 3
+    }
+  ]
+}
