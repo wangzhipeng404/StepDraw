@@ -1,1 +1,91 @@
-{"category":"ai/anime","name":"二次元","viewBox":[0,0,256,256],"count":10,"items":[{"id":"Anime_girl","name":"动漫女孩","thumbnail":"ai/anime/Anime_girl.png","difficulty":2,"stepCount":35},{"id":"Anime_boy","name":"动漫少年","thumbnail":"ai/anime/Anime_boy.png","difficulty":2,"stepCount":22},{"id":"Magical_girl","name":"魔法少女","thumbnail":"ai/anime/Magical_girl.png","difficulty":2,"stepCount":27},{"id":"Ninja","name":"忍者","thumbnail":"ai/anime/Ninja.png","difficulty":2,"stepCount":30},{"id":"Catgirl","name":"猫娘","thumbnail":"ai/anime/Catgirl.png","difficulty":2,"stepCount":27},{"id":"Moon","name":"月亮","thumbnail":"ai/anime/Moon.png","difficulty":2,"stepCount":9},{"id":"Hot_air_balloon","name":"热气球","thumbnail":"ai/anime/Hot_air_balloon.png","difficulty":2,"stepCount":13},{"id":"Rocket","name":"小火箭","thumbnail":"ai/anime/Rocket.png","difficulty":2,"stepCount":18},{"id":"Ice_cream","name":"冰淇淋","thumbnail":"ai/anime/Ice_cream.png","difficulty":2,"stepCount":15},{"id":"Sailboat","name":"帆船","thumbnail":"ai/anime/Sailboat.png","difficulty":2,"stepCount":16}],"emoji":"🌸"}
+{
+  "category": "ai/anime",
+  "name": "二次元",
+  "viewBox": [
+    0,
+    0,
+    256,
+    256
+  ],
+  "count": 11,
+  "items": [
+    {
+      "id": "Anime_girl",
+      "name": "动漫女孩",
+      "thumbnail": "ai/anime/Anime_girl.png",
+      "difficulty": 2,
+      "stepCount": 35
+    },
+    {
+      "id": "Anime_boy",
+      "name": "动漫少年",
+      "thumbnail": "ai/anime/Anime_boy.png",
+      "difficulty": 2,
+      "stepCount": 22
+    },
+    {
+      "id": "Magical_girl",
+      "name": "魔法少女",
+      "thumbnail": "ai/anime/Magical_girl.png",
+      "difficulty": 2,
+      "stepCount": 27
+    },
+    {
+      "id": "Ninja",
+      "name": "忍者",
+      "thumbnail": "ai/anime/Ninja.png",
+      "difficulty": 2,
+      "stepCount": 30
+    },
+    {
+      "id": "Catgirl",
+      "name": "猫娘",
+      "thumbnail": "ai/anime/Catgirl.png",
+      "difficulty": 2,
+      "stepCount": 27
+    },
+    {
+      "id": "Moon",
+      "name": "月亮",
+      "thumbnail": "ai/anime/Moon.png",
+      "difficulty": 2,
+      "stepCount": 9
+    },
+    {
+      "id": "Hot_air_balloon",
+      "name": "热气球",
+      "thumbnail": "ai/anime/Hot_air_balloon.png",
+      "difficulty": 2,
+      "stepCount": 13
+    },
+    {
+      "id": "Rocket",
+      "name": "小火箭",
+      "thumbnail": "ai/anime/Rocket.png",
+      "difficulty": 2,
+      "stepCount": 18
+    },
+    {
+      "id": "Ice_cream",
+      "name": "冰淇淋",
+      "thumbnail": "ai/anime/Ice_cream.png",
+      "difficulty": 2,
+      "stepCount": 15
+    },
+    {
+      "id": "Sailboat",
+      "name": "帆船",
+      "thumbnail": "ai/anime/Sailboat.png",
+      "difficulty": 2,
+      "stepCount": 16
+    },
+    {
+      "id": "Star_witch",
+      "name": "星空魔女",
+      "thumbnail": "ai/anime/Star_witch.png",
+      "difficulty": 2,
+      "stepCount": 34
+    }
+  ],
+  "emoji": "🌸"
+}
