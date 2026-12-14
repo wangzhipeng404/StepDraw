@@ -87,11 +87,11 @@
       "stepCount": 34
     },
     {
-      "id": "Flower_girl",
-      "name": "花间少女",
-      "thumbnail": "ai/anime/Flower_girl.png",
-      "difficulty": 2,
-      "stepCount": 32
+      "id": "Moon_qin",
+      "name": "月夜琴师",
+      "thumbnail": "ai/anime/Moon_qin.png",
+      "difficulty": 3,
+      "stepCount": 34
     }
   ],
   "emoji": "🌸"
