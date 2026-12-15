@@ -65,6 +65,11 @@
       "id": "htdraw",
       "name": "简笔画教程",
       "emoji": "✏️"
+    },
+    {
+      "id": "howtodraw",
+      "name": "howtodraw",
+      "emoji": "📁"
     }
   ],
   "categories": [
@@ -599,6 +604,83 @@
       "emoji": "✨",
       "count": 45,
       "dir": "featured"
+    },
+    {
+      "id": "howtodraw/animals",
+      "name": "动物",
+      "emoji": "🐾",
+      "count": 11,
+      "dir": "howtodraw/animals"
+    },
+    {
+      "id": "howtodraw/anime",
+      "name": "二次元动漫",
+      "emoji": "🎌",
+      "count": 2,
+      "dir": "howtodraw/anime"
+    },
+    {
+      "id": "howtodraw/fantasy",
+      "name": "奇幻神话",
+      "emoji": "🐉",
+      "count": 4,
+      "dir": "howtodraw/fantasy"
+    },
+    {
+      "id": "howtodraw/food",
+      "name": "食物饮品",
+      "emoji": "🍰",
+      "count": 3,
+      "dir": "howtodraw/food"
+    },
+    {
+      "id": "howtodraw/holidays",
+      "name": "节日季节",
+      "emoji": "🎄",
+      "count": 7,
+      "dir": "howtodraw/holidays"
+    },
+    {
+      "id": "howtodraw/nature",
+      "name": "自然风景",
+      "emoji": "⛰️",
+      "count": 3,
+      "dir": "howtodraw/nature"
+    },
+    {
+      "id": "howtodraw/people",
+      "name": "人物与五官",
+      "emoji": "🧑",
+      "count": 8,
+      "dir": "howtodraw/people"
+    },
+    {
+      "id": "howtodraw/plants",
+      "name": "植物花卉",
+      "emoji": "🌸",
+      "count": 5,
+      "dir": "howtodraw/plants"
+    },
+    {
+      "id": "howtodraw/sports",
+      "name": "运动器材",
+      "emoji": "🏀",
+      "count": 1,
+      "dir": "howtodraw/sports"
+    },
+    {
+      "id": "howtodraw/symbols",
+      "name": "物品符号",
+      "emoji": "🔣",
+      "count": 3,
+      "dir": "howtodraw/symbols"
+    },
+    {
+      "id": "howtodraw/transport",
+      "name": "交通建筑",
+      "emoji": "🚗",
+      "count": 3,
+      "dir": "howtodraw/transport"
     },
     {
       "id": "htdraw/交通",
