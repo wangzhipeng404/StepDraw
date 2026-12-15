@@ -1,1 +1,91 @@
-{"category":"howtodraw/animals","name":"动物","emoji":"🐾","viewBox":[0,0,256,256],"count":11,"items":[{"id":"animals","name":"Animals","thumbnail":"howtodraw/animals/animals.png","difficulty":2,"stepCount":9},{"id":"bear","name":"Bear","thumbnail":"howtodraw/animals/bear.png","difficulty":2,"stepCount":9},{"id":"bird","name":"Bird","thumbnail":"howtodraw/animals/bird.png","difficulty":2,"stepCount":9},{"id":"butterfly","name":"Butterfly","thumbnail":"howtodraw/animals/butterfly.png","difficulty":2,"stepCount":9},{"id":"cat","name":"Cat","thumbnail":"howtodraw/animals/cat.png","difficulty":2,"stepCount":9},{"id":"dinosaur","name":"Dinosaur","thumbnail":"howtodraw/animals/dinosaur.png","difficulty":2,"stepCount":9},{"id":"dog","name":"Dog","thumbnail":"howtodraw/animals/dog.png","difficulty":2,"stepCount":9},{"id":"fish","name":"Fish","thumbnail":"howtodraw/animals/fish.png","difficulty":1,"stepCount":6},{"id":"frog","name":"Frog","thumbnail":"howtodraw/animals/frog.png","difficulty":2,"stepCount":9},{"id":"penguin","name":"Penguin","thumbnail":"howtodraw/animals/penguin.png","difficulty":2,"stepCount":9},{"id":"turtle","name":"Turtle","thumbnail":"howtodraw/animals/turtle.png","difficulty":2,"stepCount":9}]}
+{
+  "category": "howtodraw/animals",
+  "name": "动物",
+  "emoji": "🐾",
+  "viewBox": [
+    0,
+    0,
+    256,
+    256
+  ],
+  "count": 11,
+  "items": [
+    {
+      "id": "animals",
+      "name": "动物",
+      "thumbnail": "howtodraw/animals/animals.png",
+      "difficulty": 2,
+      "stepCount": 9
+    },
+    {
+      "id": "bear",
+      "name": "熊",
+      "thumbnail": "howtodraw/animals/bear.png",
+      "difficulty": 2,
+      "stepCount": 9
+    },
+    {
+      "id": "bird",
+      "name": "小鸟",
+      "thumbnail": "howtodraw/animals/bird.png",
+      "difficulty": 2,
+      "stepCount": 9
+    },
+    {
+      "id": "butterfly",
+      "name": "蝴蝶",
+      "thumbnail": "howtodraw/animals/butterfly.png",
+      "difficulty": 2,
+      "stepCount": 9
+    },
+    {
+      "id": "cat",
+      "name": "猫",
+      "thumbnail": "howtodraw/animals/cat.png",
+      "difficulty": 2,
+      "stepCount": 9
+    },
+    {
+      "id": "dinosaur",
+      "name": "恐龙",
+      "thumbnail": "howtodraw/animals/dinosaur.png",
+      "difficulty": 2,
+      "stepCount": 9
+    },
+    {
+      "id": "dog",
+      "name": "小狗",
+      "thumbnail": "howtodraw/animals/dog.png",
+      "difficulty": 2,
+      "stepCount": 9
+    },
+    {
+      "id": "fish",
+      "name": "小鱼",
+      "thumbnail": "howtodraw/animals/fish.png",
+      "difficulty": 1,
+      "stepCount": 6
+    },
+    {
+      "id": "frog",
+      "name": "青蛙",
+      "thumbnail": "howtodraw/animals/frog.png",
+      "difficulty": 2,
+      "stepCount": 9
+    },
+    {
+      "id": "penguin",
+      "name": "企鹅",
+      "thumbnail": "howtodraw/animals/penguin.png",
+      "difficulty": 2,
+      "stepCount": 9
+    },
+    {
+      "id": "turtle",
+      "name": "乌龟",
+      "thumbnail": "howtodraw/animals/turtle.png",
+      "difficulty": 2,
+      "stepCount": 9
+    }
+  ]
+}

@@ -1,1 +1,70 @@
-{"category":"howtodraw/people","name":"人物与五官","emoji":"🧑","viewBox":[0,0,256,256],"count":8,"items":[{"id":"body","name":"Body","thumbnail":"howtodraw/people/body.png","difficulty":2,"stepCount":9},{"id":"eyes","name":"Eyes","thumbnail":"howtodraw/people/eyes.png","difficulty":2,"stepCount":9},{"id":"face","name":"Face","thumbnail":"howtodraw/people/face.png","difficulty":2,"stepCount":9},{"id":"girl","name":"Girl","thumbnail":"howtodraw/people/girl.png","difficulty":2,"stepCount":9},{"id":"hair","name":"Hair","thumbnail":"howtodraw/people/hair.png","difficulty":2,"stepCount":9},{"id":"hands","name":"Hands","thumbnail":"howtodraw/people/hands.png","difficulty":2,"stepCount":9},{"id":"nose","name":"Nose","thumbnail":"howtodraw/people/nose.png","difficulty":1,"stepCount":6},{"id":"person","name":"Person","thumbnail":"howtodraw/people/person.png","difficulty":2,"stepCount":9}]}
+{
+  "category": "howtodraw/people",
+  "name": "人物与五官",
+  "emoji": "🧑",
+  "viewBox": [
+    0,
+    0,
+    256,
+    256
+  ],
+  "count": 8,
+  "items": [
+    {
+      "id": "body",
+      "name": "人体",
+      "thumbnail": "howtodraw/people/body.png",
+      "difficulty": 2,
+      "stepCount": 9
+    },
+    {
+      "id": "eyes",
+      "name": "眼睛",
+      "thumbnail": "howtodraw/people/eyes.png",
+      "difficulty": 2,
+      "stepCount": 9
+    },
+    {
+      "id": "face",
+      "name": "脸部",
+      "thumbnail": "howtodraw/people/face.png",
+      "difficulty": 2,
+      "stepCount": 9
+    },
+    {
+      "id": "girl",
+      "name": "女孩",
+      "thumbnail": "howtodraw/people/girl.png",
+      "difficulty": 2,
+      "stepCount": 9
+    },
+    {
+      "id": "hair",
+      "name": "头发",
+      "thumbnail": "howtodraw/people/hair.png",
+      "difficulty": 2,
+      "stepCount": 9
+    },
+    {
+      "id": "hands",
+      "name": "手部",
+      "thumbnail": "howtodraw/people/hands.png",
+      "difficulty": 2,
+      "stepCount": 9
+    },
+    {
+      "id": "nose",
+      "name": "鼻子",
+      "thumbnail": "howtodraw/people/nose.png",
+      "difficulty": 1,
+      "stepCount": 6
+    },
+    {
+      "id": "person",
+      "name": "人物",
+      "thumbnail": "howtodraw/people/person.png",
+      "difficulty": 2,
+      "stepCount": 9
+    }
+  ]
+}

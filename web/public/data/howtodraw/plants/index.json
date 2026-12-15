@@ -1,1 +1,49 @@
-{"category":"howtodraw/plants","name":"植物花卉","emoji":"🌸","viewBox":[0,0,256,256],"count":5,"items":[{"id":"flower","name":"Flower","thumbnail":"howtodraw/plants/flower.png","difficulty":2,"stepCount":9},{"id":"leaf","name":"Leaf","thumbnail":"howtodraw/plants/leaf.png","difficulty":1,"stepCount":6},{"id":"mushroom","name":"Mushroom","thumbnail":"howtodraw/plants/mushroom.png","difficulty":1,"stepCount":6},{"id":"rose","name":"Rose","thumbnail":"howtodraw/plants/rose.png","difficulty":2,"stepCount":9},{"id":"tree","name":"Tree","thumbnail":"howtodraw/plants/tree.png","difficulty":2,"stepCount":9}]}
+{
+  "category": "howtodraw/plants",
+  "name": "植物花卉",
+  "emoji": "🌸",
+  "viewBox": [
+    0,
+    0,
+    256,
+    256
+  ],
+  "count": 5,
+  "items": [
+    {
+      "id": "flower",
+      "name": "花朵",
+      "thumbnail": "howtodraw/plants/flower.png",
+      "difficulty": 2,
+      "stepCount": 9
+    },
+    {
+      "id": "leaf",
+      "name": "树叶",
+      "thumbnail": "howtodraw/plants/leaf.png",
+      "difficulty": 1,
+      "stepCount": 6
+    },
+    {
+      "id": "mushroom",
+      "name": "蘑菇",
+      "thumbnail": "howtodraw/plants/mushroom.png",
+      "difficulty": 1,
+      "stepCount": 6
+    },
+    {
+      "id": "rose",
+      "name": "玫瑰",
+      "thumbnail": "howtodraw/plants/rose.png",
+      "difficulty": 2,
+      "stepCount": 9
+    },
+    {
+      "id": "tree",
+      "name": "树",
+      "thumbnail": "howtodraw/plants/tree.png",
+      "difficulty": 2,
+      "stepCount": 9
+    }
+  ]
+}

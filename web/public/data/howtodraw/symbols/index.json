@@ -1,1 +1,35 @@
-{"category":"howtodraw/symbols","name":"物品符号","emoji":"🔣","viewBox":[0,0,256,256],"count":3,"items":[{"id":"book","name":"Book","thumbnail":"howtodraw/symbols/book.png","difficulty":1,"stepCount":6},{"id":"bubbleLetters","name":"Bubble Letters","thumbnail":"howtodraw/symbols/bubbleLetters.png","difficulty":1,"stepCount":6},{"id":"heart","name":"Heart","thumbnail":"howtodraw/symbols/heart.png","difficulty":1,"stepCount":6}]}
+{
+  "category": "howtodraw/symbols",
+  "name": "物品符号",
+  "emoji": "🔣",
+  "viewBox": [
+    0,
+    0,
+    256,
+    256
+  ],
+  "count": 3,
+  "items": [
+    {
+      "id": "book",
+      "name": "书",
+      "thumbnail": "howtodraw/symbols/book.png",
+      "difficulty": 1,
+      "stepCount": 6
+    },
+    {
+      "id": "bubbleLetters",
+      "name": "泡泡字",
+      "thumbnail": "howtodraw/symbols/bubbleLetters.png",
+      "difficulty": 1,
+      "stepCount": 6
+    },
+    {
+      "id": "heart",
+      "name": "爱心",
+      "thumbnail": "howtodraw/symbols/heart.png",
+      "difficulty": 1,
+      "stepCount": 6
+    }
+  ]
+}

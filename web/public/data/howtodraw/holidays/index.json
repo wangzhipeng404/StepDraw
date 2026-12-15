@@ -1,1 +1,63 @@
-{"category":"howtodraw/holidays","name":"节日季节","emoji":"🎄","viewBox":[0,0,256,256],"count":7,"items":[{"id":"christmasTree","name":"Christmas Tree","thumbnail":"howtodraw/holidays/christmasTree.png","difficulty":2,"stepCount":9},{"id":"leprechaun","name":"Leprechaun","thumbnail":"howtodraw/holidays/leprechaun.png","difficulty":2,"stepCount":9},{"id":"pumpkin","name":"Pumpkin","thumbnail":"howtodraw/holidays/pumpkin.png","difficulty":2,"stepCount":9},{"id":"santa","name":"Santa","thumbnail":"howtodraw/holidays/santa.png","difficulty":2,"stepCount":9},{"id":"spiderWeb","name":"Spider Web","thumbnail":"howtodraw/holidays/spiderWeb.png","difficulty":1,"stepCount":6},{"id":"turkey","name":"Turkey","thumbnail":"howtodraw/holidays/turkey.png","difficulty":2,"stepCount":9},{"id":"turkeyEasy","name":"Turkey Easy","thumbnail":"howtodraw/holidays/turkeyEasy.png","difficulty":2,"stepCount":9}]}
+{
+  "category": "howtodraw/holidays",
+  "name": "节日季节",
+  "emoji": "🎄",
+  "viewBox": [
+    0,
+    0,
+    256,
+    256
+  ],
+  "count": 7,
+  "items": [
+    {
+      "id": "christmasTree",
+      "name": "圣诞树",
+      "thumbnail": "howtodraw/holidays/christmasTree.png",
+      "difficulty": 2,
+      "stepCount": 9
+    },
+    {
+      "id": "leprechaun",
+      "name": "小矮人",
+      "thumbnail": "howtodraw/holidays/leprechaun.png",
+      "difficulty": 2,
+      "stepCount": 9
+    },
+    {
+      "id": "pumpkin",
+      "name": "南瓜",
+      "thumbnail": "howtodraw/holidays/pumpkin.png",
+      "difficulty": 2,
+      "stepCount": 9
+    },
+    {
+      "id": "santa",
+      "name": "圣诞老人",
+      "thumbnail": "howtodraw/holidays/santa.png",
+      "difficulty": 2,
+      "stepCount": 9
+    },
+    {
+      "id": "spiderWeb",
+      "name": "蜘蛛网",
+      "thumbnail": "howtodraw/holidays/spiderWeb.png",
+      "difficulty": 1,
+      "stepCount": 6
+    },
+    {
+      "id": "turkey",
+      "name": "火鸡",
+      "thumbnail": "howtodraw/holidays/turkey.png",
+      "difficulty": 2,
+      "stepCount": 9
+    },
+    {
+      "id": "turkeyEasy",
+      "name": "火鸡(简易)",
+      "thumbnail": "howtodraw/holidays/turkeyEasy.png",
+      "difficulty": 2,
+      "stepCount": 9
+    }
+  ]
+}
