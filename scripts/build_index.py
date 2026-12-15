@@ -54,7 +54,10 @@ GROUPS = [
 # ==================== 忽略的一级分组（不参与索引，留空表示不忽略） ====================
 # 填一级目录名（即 GROUPS 里的 id），命中的整个 group 会从 index.json 中移除
 IGNORED_GROUPS = [
-    # "tuberlin",
+    # painting/coloring/tuberlin 已移出 web/public/data 到仓库根 data/，不纳入索引
+    "painting",
+    "coloring",
+    "tuberlin",
     "quickdraw",
     "aiposegallery",
     "cocomaterial",
