@@ -48,6 +48,7 @@ GROUPS = [
     {"id": "aiposegallery", "name": "人物",   "emoji": "🧍"},
     {"id": "cocomaterial",  "name": "生活",   "emoji": "🏡"},
     {"id": "coloring",      "name": "涂色本", "emoji": "🎨"},
+    {"id": "drawlesson",    "name": "分步教程", "emoji": "📚"},
 ]
 # ==================== 忽略的一级分组（不参与索引，留空表示不忽略） ====================
 # 填一级目录名（即 GROUPS 里的 id），命中的整个 group 会从 index.json 中移除

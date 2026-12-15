@@ -55,6 +55,11 @@
       "id": "coloring",
       "name": "涂色本",
       "emoji": "🎨"
+    },
+    {
+      "id": "drawlesson",
+      "name": "分步教程",
+      "emoji": "📚"
     }
   ],
   "categories": [
@@ -435,6 +440,153 @@
       "emoji": "♌",
       "count": 6,
       "dir": "coloring/zodiac"
+    },
+    {
+      "id": "drawlesson/Alphabet",
+      "name": "Alphabet",
+      "emoji": "",
+      "count": 26,
+      "dir": "drawlesson/Alphabet"
+    },
+    {
+      "id": "drawlesson/Animals",
+      "name": "Animals",
+      "emoji": "",
+      "count": 20,
+      "dir": "drawlesson/Animals"
+    },
+    {
+      "id": "drawlesson/Anime",
+      "name": "Anime",
+      "emoji": "",
+      "count": 29,
+      "dir": "drawlesson/Anime"
+    },
+    {
+      "id": "drawlesson/Avatar",
+      "name": "Avatar",
+      "emoji": "",
+      "count": 9,
+      "dir": "drawlesson/Avatar"
+    },
+    {
+      "id": "drawlesson/Botanical Wall Art",
+      "name": "Botanical Wall Art",
+      "emoji": "",
+      "count": 11,
+      "dir": "drawlesson/Botanical Wall Art"
+    },
+    {
+      "id": "drawlesson/Cartoon",
+      "name": "Cartoon",
+      "emoji": "",
+      "count": 22,
+      "dir": "drawlesson/Cartoon"
+    },
+    {
+      "id": "drawlesson/Christmas",
+      "name": "Christmas",
+      "emoji": "",
+      "count": 9,
+      "dir": "drawlesson/Christmas"
+    },
+    {
+      "id": "drawlesson/Comics Movies",
+      "name": "Comics Movies",
+      "emoji": "",
+      "count": 13,
+      "dir": "drawlesson/Comics Movies"
+    },
+    {
+      "id": "drawlesson/Detailed lessons",
+      "name": "Detailed lessons",
+      "emoji": "",
+      "count": 112,
+      "dir": "drawlesson/Detailed lessons"
+    },
+    {
+      "id": "drawlesson/Digit Pals",
+      "name": "Digit Pals",
+      "emoji": "",
+      "count": 10,
+      "dir": "drawlesson/Digit Pals"
+    },
+    {
+      "id": "drawlesson/Easy",
+      "name": "Easy",
+      "emoji": "",
+      "count": 7,
+      "dir": "drawlesson/Easy"
+    },
+    {
+      "id": "drawlesson/Flower",
+      "name": "Flower",
+      "emoji": "",
+      "count": 11,
+      "dir": "drawlesson/Flower"
+    },
+    {
+      "id": "drawlesson/Hair",
+      "name": "Hair",
+      "emoji": "",
+      "count": 10,
+      "dir": "drawlesson/Hair"
+    },
+    {
+      "id": "drawlesson/Hands",
+      "name": "Hands",
+      "emoji": "",
+      "count": 12,
+      "dir": "drawlesson/Hands"
+    },
+    {
+      "id": "drawlesson/Kawaii Animals",
+      "name": "Kawaii Animals",
+      "emoji": "",
+      "count": 10,
+      "dir": "drawlesson/Kawaii Animals"
+    },
+    {
+      "id": "drawlesson/Kawaii Vegetables",
+      "name": "Kawaii Vegetables",
+      "emoji": "",
+      "count": 11,
+      "dir": "drawlesson/Kawaii Vegetables"
+    },
+    {
+      "id": "drawlesson/Kawaii Yummy",
+      "name": "Kawaii Yummy",
+      "emoji": "",
+      "count": 9,
+      "dir": "drawlesson/Kawaii Yummy"
+    },
+    {
+      "id": "drawlesson/Legs",
+      "name": "Legs",
+      "emoji": "",
+      "count": 9,
+      "dir": "drawlesson/Legs"
+    },
+    {
+      "id": "drawlesson/Panda",
+      "name": "Panda",
+      "emoji": "",
+      "count": 8,
+      "dir": "drawlesson/Panda"
+    },
+    {
+      "id": "drawlesson/Wall Decor",
+      "name": "Wall Decor",
+      "emoji": "",
+      "count": 12,
+      "dir": "drawlesson/Wall Decor"
+    },
+    {
+      "id": "drawlesson/入门练习",
+      "name": "入门练习",
+      "emoji": "",
+      "count": 1,
+      "dir": "drawlesson/入门练习"
     },
     {
       "id": "featured",
