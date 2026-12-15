@@ -47,11 +47,6 @@
       "emoji": "📚"
     },
     {
-      "id": "htdraw",
-      "name": "简笔画教程",
-      "emoji": "✏️"
-    },
-    {
       "id": "howtodraw",
       "name": "涂鸦课堂",
       "emoji": "🎨"
@@ -344,55 +339,6 @@
       "emoji": "🚗",
       "count": 3,
       "dir": "howtodraw/transport"
-    },
-    {
-      "id": "htdraw/交通",
-      "name": "交通",
-      "emoji": "",
-      "count": 2,
-      "dir": "htdraw/交通"
-    },
-    {
-      "id": "htdraw/人物",
-      "name": "人物",
-      "emoji": "",
-      "count": 14,
-      "dir": "htdraw/人物"
-    },
-    {
-      "id": "htdraw/动物",
-      "name": "动物",
-      "emoji": "",
-      "count": 16,
-      "dir": "htdraw/动物"
-    },
-    {
-      "id": "htdraw/植物",
-      "name": "植物",
-      "emoji": "",
-      "count": 6,
-      "dir": "htdraw/植物"
-    },
-    {
-      "id": "htdraw/物品",
-      "name": "物品",
-      "emoji": "",
-      "count": 4,
-      "dir": "htdraw/物品"
-    },
-    {
-      "id": "htdraw/自然",
-      "name": "自然",
-      "emoji": "",
-      "count": 4,
-      "dir": "htdraw/自然"
-    },
-    {
-      "id": "htdraw/食物",
-      "name": "食物",
-      "emoji": "",
-      "count": 4,
-      "dir": "htdraw/食物"
     },
     {
       "id": "landspace",

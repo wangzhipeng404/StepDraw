@@ -49,7 +49,6 @@ GROUPS = [
     {"id": "cocomaterial",  "name": "生活",   "emoji": "🏡"},
     {"id": "coloring",      "name": "涂色本", "emoji": "🎨"},
     {"id": "drawlesson",    "name": "分步教程", "emoji": "📚"},
-    {"id": "htdraw",        "name": "简笔画教程", "emoji": "✏️"},
     {"id": "howtodraw",     "name": "涂鸦课堂", "emoji": "🎨"},
 ]
 # ==================== 忽略的一级分组（不参与索引，留空表示不忽略） ====================
