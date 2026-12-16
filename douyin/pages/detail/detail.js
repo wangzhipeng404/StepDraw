@@ -54,15 +54,20 @@ function getStepLength(strokes, baseSpeed) {
 function renderPatternFillStroke(ctx, stroke) {
   const color = stroke.fill || stroke.color;
   if (!color || color === 'none') return;
+  const rule = stroke.fillRule === 'evenodd' ? 'evenodd' : 'nonzero';
   const path = getStrokePath(ctx, stroke);
   if (path) {
     ctx.fillStyle = color;
     if (fillStrokePath(ctx, path, stroke.fillRule)) return;
-    // Path2D 填充失败（个别基础库）-> 回退 points 多边形，保证不丢画面
-    if (!Array.isArray(stroke.points) || stroke.points.length < 3) return;
-  } else if (!Array.isArray(stroke.points) || stroke.points.length < 3) {
-    return;
   }
+  if (typeof stroke.d === 'string' && stroke.d && tracePathToCtx(ctx, stroke.d)) {
+    ctx.fillStyle = color;
+    try { ctx.fill(rule); return; }
+    catch (e) {
+      try { ctx.fill(); return; } catch (e2) { /* 回退 points */ }
+    }
+  }
+  if (!Array.isArray(stroke.points) || stroke.points.length < 3) return;
   ctx.fillStyle = color;
   ctx.beginPath();
   ctx.moveTo(stroke.points[0][0], stroke.points[0][1]);
@@ -160,12 +165,19 @@ function renderPatternFillStrokeWithSweep(ctx, stroke, progress) {
   ctx.globalAlpha = opacity;
   let path = null;
   try { path = getStrokePath(ctx, stroke); } catch (e) { path = null; }
+  const rule = stroke.fillRule === 'evenodd' ? 'evenodd' : 'nonzero';
   ctx.save();
+  let clipped = false;
   if (path) {
-    try { ctx.clip(path, stroke.fillRule === 'evenodd' ? 'evenodd' : 'nonzero'); }
-    catch (e) { path = null; }
+    try { ctx.clip(path, rule); clipped = true; } catch (e) { /* 尝试 ctx 路径 */ }
   }
-  if (!path) {
+  if (!clipped && typeof stroke.d === 'string' && stroke.d && tracePathToCtx(ctx, stroke.d)) {
+    try { ctx.clip(rule); clipped = true; }
+    catch (e) {
+      try { ctx.clip(); clipped = true; } catch (e2) { /* 回退 points */ }
+    }
+  }
+  if (!clipped) {
     ctx.beginPath();
     ctx.moveTo(pts[0][0], pts[0][1]);
     for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
@@ -227,7 +239,7 @@ function touchY(t) { return touchPos(t).y; }
 const config = require('../../config');
 const { floodFill, isPointInMask, tintMask, lassoFill } = require('../../utils/fill');
 const { convertImage } = require('../../utils/imageConvert');
-const { getStrokePath, fillStrokePath } = require('../../utils/strokePath');
+const { getStrokePath, fillStrokePath, tracePathToCtx } = require('../../utils/strokePath');
 
 Page({
   data: {

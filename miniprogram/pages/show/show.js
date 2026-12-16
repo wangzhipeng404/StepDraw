@@ -146,30 +146,8 @@ function maxTurnPoint(pts) {
 
 const config = require('../../config');
 const { tintMask } = require('../../utils/fill');
-const { getStrokePath, fillStrokePath } = require('../../utils/strokePath');
+const { getStrokePath, fillStrokePath, bindCanvas } = require('../../utils/strokePath');
 const { request } = require('../../utils/request');
-
-// 临时排查日志（howtodraw 填充覆盖）：同类只打一次
-const _showFillDbg = {};
-function _showFillLogOnce(key, msg, data) {
-  if (_showFillDbg[key]) return;
-  _showFillDbg[key] = true;
-  try {
-    if (data !== undefined) console.warn('[spFill][show] ' + msg, data);
-    else console.warn('[spFill][show] ' + msg);
-  } catch (e) { /* ignore */ }
-}
-function _showFillStrokeInfo(stroke) {
-  if (!stroke) return null;
-  const d = typeof stroke.d === 'string' ? stroke.d : '';
-  return {
-    type: stroke.type,
-    fillRule: stroke.fillRule,
-    dLen: d.length,
-    subpaths: (d.match(/M/g) || []).length,
-    points: stroke.points ? stroke.points.length : 0
-  };
-}
 
 Page({
   data: {
@@ -268,7 +246,7 @@ Page({
       canvas.width = Math.floor(res[0].width);
       canvas.height = Math.floor(res[0].height);
       this.outlineCanvas = canvas;
-      this.outlineCtx = canvas.getContext('2d');
+      this.outlineCtx = bindCanvas(canvas.getContext('2d'), canvas);
       this.canvasWidth = Math.floor(res[0].width);
       this.canvasHeight = Math.floor(res[0].height);
       this.canvasesReady = true;
@@ -355,7 +333,7 @@ Page({
     const currentStep = this.data.currentStep;
     const t = this.getTransform();
     const cache = this.createLayer();
-    const ctx = cache.getContext('2d');
+    const ctx = bindCanvas(cache.getContext('2d'), cache);
     ctx.save();
     ctx.translate(t.offsetX, t.offsetY);
     ctx.scale(t.scale, t.scale);
@@ -374,7 +352,7 @@ Page({
     const drawing = this.data.drawing;
     const t = this.getTransform();
     const cache = this.createLayer();
-    const ctx = cache.getContext('2d');
+    const ctx = bindCanvas(cache.getContext('2d'), cache);
     ctx.save();
     ctx.translate(t.offsetX, t.offsetY);
     ctx.scale(t.scale, t.scale);
@@ -562,28 +540,9 @@ Page({
     let path = null;
     try { path = getStrokePath(ctx, stroke); } catch (e) { path = null; }
     try {
-      if (path) {
-        const ok = fillStrokePath(ctx, path, stroke.fillRule);
-        if (!ok) {
-          _showFillLogOnce('fill-false', '_fillPattern: fillStrokePath 返回 false，本笔未绘制', {
-            stroke: _showFillStrokeInfo(stroke), progress: p
-          });
-        }
-      } else if (pts.length >= 3) {
-        _showFillLogOnce('points-fallback', '_fillPattern: path 为 null，回退 points 外环多边形实心填充', {
-          stroke: _showFillStrokeInfo(stroke), progress: p
-        });
-        ctx.fill();
-      } else {
-        _showFillLogOnce('nofill', '_fillPattern: path 为 null 且 points 不足，未填充', {
-          stroke: _showFillStrokeInfo(stroke), progress: p
-        });
-      }
-    } catch (e) {
-      _showFillLogOnce('fill-ex', '_fillPattern: 填充异常', {
-        err: String(e && (e.message || e)), stroke: _showFillStrokeInfo(stroke)
-      });
-    }
+      if (path) fillStrokePath(ctx, path, stroke.fillRule);
+      else if (pts.length >= 3) ctx.fill();
+    } catch (e) { /* ignore */ }
     ctx.restore();
   },
 
@@ -617,21 +576,10 @@ Page({
     try { path = getStrokePath(ctx, stroke); } catch (e) { path = null; }
     ctx.save();
     if (path) {
-      const rule = stroke.fillRule === 'evenodd' ? 'evenodd' : 'nonzero';
-      try {
-        ctx.clip(path, rule);
-        _showFillLogOnce('clip-2arg-ok-' + rule, '_fillPatternSweep: ctx.clip(path, rule) 成功', { rule });
-      } catch (e) {
-        _showFillLogOnce('clip-2arg-throw', '_fillPatternSweep: ctx.clip(path, rule) 抛错，回退 points 多边形裁剪', {
-          rule, err: String(e && (e.message || e)), stroke: _showFillStrokeInfo(stroke)
-        });
-        path = null;
-      }
+      try { ctx.clip(path, stroke.fillRule === 'evenodd' ? 'evenodd' : 'nonzero'); }
+      catch (e) { path = null; }
     }
     if (!path) {
-      _showFillLogOnce('clip-points-fallback', '_fillPatternSweep: path 不可用，用 points 外环多边形裁剪（洞会被填死）', {
-        stroke: _showFillStrokeInfo(stroke), progress: p
-      });
       ctx.beginPath();
       ctx.moveTo(pts[0][0], pts[0][1]);
       for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
@@ -1038,7 +986,7 @@ Page({
       if (!canvas) return '';
       this._thumbCanvas = canvas;
     }
-    const ctx = canvas.getContext('2d');
+    const ctx = bindCanvas(canvas.getContext('2d'), canvas);
     if (!ctx) return '';
 
     // 包围盒
@@ -1286,7 +1234,7 @@ Page({
     if (!sceneCanvas) return { ok: false, reason: '创建2D画布返回空' };
 
     let sceneCtx = null;
-    try { sceneCtx = sceneCanvas.getContext('2d'); } catch (e) { sceneCtx = null; }
+    try { sceneCtx = bindCanvas(sceneCanvas.getContext('2d'), sceneCanvas); } catch (e) { sceneCtx = null; }
     if (!sceneCtx) return { ok: false, reason: '2D上下文创建失败' };
 
     // 2) WebGL 录制画布：必须走旧版签名，绝不能传 {type:'2d'}
@@ -1814,7 +1762,7 @@ Page({
     const stepLengths = drawing.steps.map(st => getStepLength(st.strokes, bs));
 
     const fillLayer = this.createLayer();
-    const fillCtx = fillLayer.getContext('2d');
+    const fillCtx = bindCanvas(fillLayer.getContext('2d'), fillLayer);
     fillCtx.fillStyle = '#FFFFFF';
     fillCtx.fillRect(0, 0, this.canvasWidth, this.canvasHeight);
 
@@ -1837,9 +1785,9 @@ Page({
       fillLayer: fillLayer,
       fillLayerCtx: fillCtx,
       lineLayer: lineLayer,
-      lineLayerCtx: lineLayer.getContext('2d'),
+      lineLayerCtx: bindCanvas(lineLayer.getContext('2d'), lineLayer),
       userLayer: userLayer,
-      userLayerCtx: userLayer.getContext('2d')
+      userLayerCtx: bindCanvas(userLayer.getContext('2d'), userLayer)
     };
 
     this._recSpeed = this.data.speed;

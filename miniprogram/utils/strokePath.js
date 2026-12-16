@@ -23,50 +23,32 @@
 // 播放速度/步长/墙图口径全部按 points 折线弧长走，Path2D 拿不到逐点参数化，
 // 且曲线弧长与折线弦长口径会错位（同 web 端 renderStroke 的取舍）。
 
-// ===== 临时排查日志（howtodraw 填充覆盖）：同类只打一次，避免逐帧刷屏 =====
-const _dbgOnce = {};
-function _logOnce(key, msg, data) {
-  if (_dbgOnce[key]) return;
-  _dbgOnce[key] = true;
-  try {
-    if (data !== undefined) console.warn('[spFill] ' + msg, data);
-    else console.warn('[spFill] ' + msg);
-  } catch (e) { /* ignore */ }
-}
-function _strokeInfo(stroke) {
-  if (!stroke) return null;
-  const d = typeof stroke.d === 'string' ? stroke.d : '';
-  return {
-    type: stroke.type,
-    fillRule: stroke.fillRule,
-    dLen: d.length,
-    subpaths: (d.match(/M/g) || []).length,
-    points: stroke.points ? stroke.points.length : 0
-  };
+/**
+ * 把 2D 上下文与创建它的真实画布节点绑定（微信端 ctx.canvas 不是画布节点，
+ * 上面没有 createPath2D，必须由调用方显式绑定节点）。
+ */
+function bindCanvas(ctx, canvas) {
+  if (ctx && canvas) {
+    try { ctx.__spCanvas = canvas; } catch (e) { /* ignore */ }
+  }
+  return ctx;
 }
 
 /**
  * 取笔画的 Path2D（在 ctx 所属画布上），无 d / 拿不到节点 / 解析失败返回 null（走旧折线逻辑）。
- * @param {Object} ctx 2d 上下文（从其 .canvas 反查画布节点）
+ * @param {Object} ctx 2d 上下文（优先用 bindCanvas 绑定的节点，其次尝试 .canvas / ctx 自身）
  * @param {Object} stroke 笔画（需有 d 字符串）
  */
 function getStrokePath(ctx, stroke) {
   if (!stroke || typeof stroke.d !== 'string' || stroke.d === '') return null;
 
-  const kind = stroke.type === 'fill' ? 'fill' : 'line';
-  // 反查画布节点（2D 上下文标准 .canvas；个别实现把 createPath2D 挂在 ctx 上也兼容）
-  const node = (ctx && ctx.canvas)
-    || (ctx && typeof ctx.createPath2D === 'function' ? ctx : null);
-  if (!node || typeof node.createPath2D !== 'function') {
-    _logOnce('no-node-' + kind, 'getStrokePath: 拿不到画布节点或 createPath2D，返回 null', {
-      hasCtx: !!ctx,
-      hasCanvas: !!(ctx && ctx.canvas),
-      ctxCreatePath2D: ctx ? typeof ctx.createPath2D : 'no-ctx',
-      canvasCreatePath2D: ctx && ctx.canvas ? typeof ctx.canvas.createPath2D : 'no-canvas',
-      stroke: _strokeInfo(stroke)
-    });
-    return null;
+  let node = null;
+  if (ctx) {
+    if (ctx.__spCanvas && typeof ctx.__spCanvas.createPath2D === 'function') node = ctx.__spCanvas;
+    else if (ctx.canvas && typeof ctx.canvas.createPath2D === 'function') node = ctx.canvas;
+    else if (typeof ctx.createPath2D === 'function') node = ctx;
   }
+  if (!node) return null;
 
   // 按画布节点隔离缓存（每个节点一套 Path2D，WeakMap 以 stroke 为键）
   let cache = node.__spCache;
@@ -79,21 +61,7 @@ function getStrokePath(ctx, stroke) {
   let p = null;
   try {
     p = node.createPath2D(stroke.d);
-    if (!p) {
-      _logOnce('create-falsy-' + kind, 'getStrokePath: createPath2D 返回假值（不是有效 Path2D），返回 null', {
-        stroke: _strokeInfo(stroke)
-      });
-    } else {
-      _logOnce('create-ok-' + kind, 'getStrokePath: createPath2D 成功', {
-        stroke: _strokeInfo(stroke),
-        ctor: p && p.constructor ? p.constructor.name : '(no ctor)'
-      });
-    }
   } catch (e) {
-    _logOnce('create-throw-' + kind, 'getStrokePath: createPath2D 抛错，返回 null', {
-      err: String(e && (e.message || e)),
-      stroke: _strokeInfo(stroke)
-    });
     p = null;
   }
   cache.set(stroke, p);
@@ -107,31 +75,18 @@ function getStrokePath(ctx, stroke) {
  * 在个别基础库若抛错则退回单参（按 nonzero 填充），再不行才算失败。
  */
 function fillStrokePath(ctx, path, fillRule) {
-  if (!path) {
-    _logOnce('fill-null-path', 'fillStrokePath: path 为空，返回 false');
-    return false;
-  }
+  if (!path) return false;
   const rule = fillRule === 'evenodd' ? 'evenodd' : 'nonzero';
   try {
     try {
       ctx.fill(path, rule);
-      _logOnce('fill-2arg-ok-' + rule, 'ctx.fill(path, rule) 成功', { rule });
     } catch (e) {
-      _logOnce('fill-2arg-throw', 'ctx.fill(path, rule) 抛错，退回单参 ctx.fill(path)', {
-        rule,
-        err: String(e && (e.message || e))
-      });
       ctx.fill(path);
-      _logOnce('fill-1arg-ok', '单参 ctx.fill(path) 成功（实际 fillRule 由实现决定）', { rule });
     }
     return true;
   } catch (e) {
-    _logOnce('fill-all-throw', 'ctx.fill(path) 也抛错，fillStrokePath 返回 false', {
-      rule,
-      err: String(e && (e.message || e))
-    });
     return false;
   }
 }
 
-module.exports = { getStrokePath, fillStrokePath };
+module.exports = { getStrokePath, fillStrokePath, bindCanvas };

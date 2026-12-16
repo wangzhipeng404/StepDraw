@@ -237,6 +237,19 @@ function replayTo(P, d) {
   }
 }
 
+// 无 Path2D 环境兜底：把 d 的全部子路径直接描到 2D 上下文的当前路径上
+// （调用方随后用 ctx.fill(rule) / ctx.clip(rule) 或单参版本消费当前路径）。
+function tracePathToCtx(ctx, d) {
+  if (!ctx || typeof d !== 'string' || d === '') return false;
+  try {
+    ctx.beginPath();
+    replayTo(ctx, d);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
 // ==================== 构造策略探测（只探测一次） ====================
 // 字符串 new Path2D(d) 已证不可用（构造不抛错但 ctx 拒收，见文件头）。
 // 策略：ctx.canvas 节点上有 createPath2D 即优先（与微信对齐的官方用法）；
@@ -257,7 +270,7 @@ function buildPath(canvas, d) {
     try {
       const p = canvas.createPath2D(d);
       if (p) return p;
-    } catch (e) { /* 落到 replay */ }
+    } catch (e) { /* 尝试 replay */ }
   }
   try {
     if (typeof Path2D !== 'function') return null;
@@ -281,7 +294,7 @@ function getStrokePath(ctx, stroke) {
   if (!stroke || typeof stroke.d !== 'string' || stroke.d === '') return null;
   if (pathCache.has(stroke)) return pathCache.get(stroke);
   const canvas = (ctx && ctx.canvas) || (ctx && typeof ctx.createPath2D === 'function' ? ctx : null);
-  let p = buildPath(canvas, stroke.d);
+  const p = buildPath(canvas, stroke.d);
   pathCache.set(stroke, p);
   return p;
 }
@@ -307,4 +320,4 @@ function fillStrokePath(ctx, path, fillRule) {
   }
 }
 
-module.exports = { getStrokePath, fillStrokePath };
+module.exports = { getStrokePath, fillStrokePath, tracePathToCtx };

@@ -224,7 +224,7 @@ function withAlpha(hex, alpha) {
 const config = require('../../config');
 const { floodFill, isPointInMask, tintMask, lassoFill } = require('../../utils/fill');
 const { convertImage } = require('../../utils/imageConvert');
-const { getStrokePath, fillStrokePath } = require('../../utils/strokePath');
+const { getStrokePath, fillStrokePath, bindCanvas } = require('../../utils/strokePath');
 const { request } = require('../../utils/request');
 
 Page({
@@ -362,7 +362,7 @@ Page({
           const setup = (node) => {
             node.width = w;
             node.height = h;
-            return node.getContext('2d');
+            return bindCanvas(node.getContext('2d'), node);
           };
 
           this.outlineCanvas = r2[0].node;
@@ -647,7 +647,7 @@ Page({
     const { scale, offsetX, offsetY } = this.getTransform();
 
     const cache = this.createLayer();
-    const ctx = cache.getContext('2d');
+    const ctx = bindCanvas(cache.getContext('2d'), cache);
     ctx.save();
     ctx.translate(offsetX, offsetY);
     ctx.scale(scale, scale);
@@ -678,7 +678,7 @@ Page({
     const { scale, offsetX, offsetY } = this.getTransform();
 
     const cache = this.createLayer();
-    const ctx = cache.getContext('2d');
+    const ctx = bindCanvas(cache.getContext('2d'), cache);
     ctx.save();
     ctx.translate(offsetX, offsetY);
     ctx.scale(scale, scale);
@@ -1104,7 +1104,7 @@ onCategoryTap(e) {
   // 按 fill.key 缓存上色结果（同 show 页 _fillTintCache），整层重建只需 drawImage。
   rebuildFillCache() {
     const cache = this.createLayer();
-    const ctx = cache.getContext('2d');
+    const ctx = bindCanvas(cache.getContext('2d'), cache);
     if (!this._fillTintCache) this._fillTintCache = {};
     for (const a of this.userActions) {
       if (a.kind === 'fill') {
@@ -1122,7 +1122,7 @@ onCategoryTap(e) {
   // 重建"用户笔画"离屏缓存（画在图案线条之上；撤销/清除/完成一笔时调用）
   rebuildStrokeCache() {
     const cache = this.createLayer();
-    const ctx = cache.getContext('2d');
+    const ctx = bindCanvas(cache.getContext('2d'), cache);
     for (const a of this.userActions) {
       if (a.kind === 'stroke') this.drawUserStroke(ctx, a.stroke);
     }
@@ -1138,7 +1138,7 @@ onCategoryTap(e) {
     if (!drawing) return null;
     const { scale, offsetX, offsetY } = this.getTransform();
     const under = this.createLayer();
-    const ctx = under.getContext('2d');
+    const ctx = bindCanvas(under.getContext('2d'), under);
     if (!ctx) return null;
 
     // 前序步骤：完整画浓（作为墙）
@@ -1200,7 +1200,7 @@ onCategoryTap(e) {
     if (probeX < 0 || probeY < 0 || probeX >= w || probeY >= h) return null;
 
     const probe = this.createLayer();
-    const ctx = probe.getContext('2d');
+    const ctx = bindCanvas(probe.getContext('2d'), probe);
     if (!ctx) return null;
 
     // 画一条线后采样探针像素：alpha ≥ 60 视为命中（兼容 marker/brush 半透明核心）
@@ -1311,7 +1311,7 @@ onCategoryTap(e) {
     if (probeX < 0 || probeY < 0 || probeX >= w || probeY >= h) return -1;
 
     const probe = this.createLayer();
-    const ctx = probe.getContext('2d');
+    const ctx = bindCanvas(probe.getContext('2d'), probe);
     if (!ctx) return -1;
 
     const probeHit = (draw) => {
@@ -1463,7 +1463,7 @@ onCategoryTap(e) {
     if (probeX < 0 || probeY < 0 || probeX >= w || probeY >= h) return;
 
     const probe = this.createLayer();
-    const ctx = probe.getContext('2d');
+    const ctx = bindCanvas(probe.getContext('2d'), probe);
     if (!ctx) return;
 
     // 与屏幕同层次合成：底层 -> 中层 -> 顶层。
@@ -2197,7 +2197,7 @@ onCategoryTap(e) {
       this.rebuildStrokeCache();
       return;
     }
-    const ctx = cache.getContext('2d');
+    const ctx = bindCanvas(cache.getContext('2d'), cache);
     ctx.save();
     this.drawUserStroke(ctx, action.stroke);
     ctx.restore();
@@ -2460,7 +2460,7 @@ onCategoryTap(e) {
           width: this.canvasWidth,
           height: this.canvasHeight
         });
-        const offscreenCtx = offscreenCanvas.getContext('2d');
+        const offscreenCtx = bindCanvas(offscreenCanvas.getContext('2d'), offscreenCanvas);
 
         // 填充白色背景
         offscreenCtx.fillStyle = '#FFFFFF';
