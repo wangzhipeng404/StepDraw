@@ -149,6 +149,28 @@ const { tintMask } = require('../../utils/fill');
 const { getStrokePath, fillStrokePath } = require('../../utils/strokePath');
 const { request } = require('../../utils/request');
 
+// 临时排查日志（howtodraw 填充覆盖）：同类只打一次
+const _showFillDbg = {};
+function _showFillLogOnce(key, msg, data) {
+  if (_showFillDbg[key]) return;
+  _showFillDbg[key] = true;
+  try {
+    if (data !== undefined) console.warn('[spFill][show] ' + msg, data);
+    else console.warn('[spFill][show] ' + msg);
+  } catch (e) { /* ignore */ }
+}
+function _showFillStrokeInfo(stroke) {
+  if (!stroke) return null;
+  const d = typeof stroke.d === 'string' ? stroke.d : '';
+  return {
+    type: stroke.type,
+    fillRule: stroke.fillRule,
+    dLen: d.length,
+    subpaths: (d.match(/M/g) || []).length,
+    points: stroke.points ? stroke.points.length : 0
+  };
+}
+
 Page({
   data: {
     drawing: null,
@@ -540,9 +562,28 @@ Page({
     let path = null;
     try { path = getStrokePath(ctx, stroke); } catch (e) { path = null; }
     try {
-      if (path) fillStrokePath(ctx, path, stroke.fillRule);
-      else if (pts.length >= 3) ctx.fill();
-    } catch (e) { /* ignore */ }
+      if (path) {
+        const ok = fillStrokePath(ctx, path, stroke.fillRule);
+        if (!ok) {
+          _showFillLogOnce('fill-false', '_fillPattern: fillStrokePath 返回 false，本笔未绘制', {
+            stroke: _showFillStrokeInfo(stroke), progress: p
+          });
+        }
+      } else if (pts.length >= 3) {
+        _showFillLogOnce('points-fallback', '_fillPattern: path 为 null，回退 points 外环多边形实心填充', {
+          stroke: _showFillStrokeInfo(stroke), progress: p
+        });
+        ctx.fill();
+      } else {
+        _showFillLogOnce('nofill', '_fillPattern: path 为 null 且 points 不足，未填充', {
+          stroke: _showFillStrokeInfo(stroke), progress: p
+        });
+      }
+    } catch (e) {
+      _showFillLogOnce('fill-ex', '_fillPattern: 填充异常', {
+        err: String(e && (e.message || e)), stroke: _showFillStrokeInfo(stroke)
+      });
+    }
     ctx.restore();
   },
 
@@ -576,10 +617,21 @@ Page({
     try { path = getStrokePath(ctx, stroke); } catch (e) { path = null; }
     ctx.save();
     if (path) {
-      try { ctx.clip(path, stroke.fillRule === 'evenodd' ? 'evenodd' : 'nonzero'); }
-      catch (e) { path = null; }
+      const rule = stroke.fillRule === 'evenodd' ? 'evenodd' : 'nonzero';
+      try {
+        ctx.clip(path, rule);
+        _showFillLogOnce('clip-2arg-ok-' + rule, '_fillPatternSweep: ctx.clip(path, rule) 成功', { rule });
+      } catch (e) {
+        _showFillLogOnce('clip-2arg-throw', '_fillPatternSweep: ctx.clip(path, rule) 抛错，回退 points 多边形裁剪', {
+          rule, err: String(e && (e.message || e)), stroke: _showFillStrokeInfo(stroke)
+        });
+        path = null;
+      }
     }
     if (!path) {
+      _showFillLogOnce('clip-points-fallback', '_fillPatternSweep: path 不可用，用 points 外环多边形裁剪（洞会被填死）', {
+        stroke: _showFillStrokeInfo(stroke), progress: p
+      });
       ctx.beginPath();
       ctx.moveTo(pts[0][0], pts[0][1]);
       for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
