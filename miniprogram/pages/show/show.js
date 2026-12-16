@@ -168,7 +168,7 @@ function maxTurnPoint(pts) {
 
 const config = require('../../config');
 const { tintMask } = require('../../utils/fill');
-const { getStrokePath, fillStrokePath, bindCanvas } = require('../../utils/strokePath');
+const { getStrokePath, fillStrokePath, bindCanvas, tracePathToCtx, fillTracedPath, clipTracedPath } = require('../../utils/strokePath');
 const { request } = require('../../utils/request');
 
 Page({
@@ -355,7 +355,8 @@ Page({
     const currentStep = this.data.currentStep;
     const t = this.getTransform();
     const cache = this.createLayer();
-    const ctx = bindCanvas(cache.getContext('2d'), cache);
+    // 离屏画布不绑定 Path2D（真机 OffscreenCanvas 无 createPath2D，绑了会静默不绘制）
+    const ctx = cache.getContext('2d');
     ctx.save();
     ctx.translate(t.offsetX, t.offsetY);
     ctx.scale(t.scale, t.scale);
@@ -380,7 +381,7 @@ Page({
     const drawing = this.data.drawing;
     const t = this.getTransform();
     const cache = this.createLayer();
-    const ctx = bindCanvas(cache.getContext('2d'), cache);
+    const ctx = cache.getContext('2d');
     ctx.save();
     ctx.translate(t.offsetX, t.offsetY);
     ctx.scale(t.scale, t.scale);
@@ -498,25 +499,45 @@ Page({
     const points = stroke.points || [];
     let path = null;
     try { path = getStrokePath(ctx, stroke); } catch (e) { path = null; }
-    if (points.length < 2 && !path) return;
+    const hasD = typeof stroke.d === 'string' && stroke.d !== '';
+    if (points.length < 2 && !path && !hasD) return;
 
     if (isPatternFillStroke(stroke)) {
       if (this.data.playFills) this._fillPattern(ctx, stroke, progress);
       return;
     }
 
-    if (path && progress >= 1) {
-      ctx.save();
-      const op = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
-      if (op < 1) ctx.globalAlpha *= op;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = stroke.width / this.canvasWidth * 256;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      let ok = false;
-      try { ctx.stroke(path); ok = true; } catch (e) { ok = false; }
-      ctx.restore();
-      if (ok) return;
+    if (progress >= 1) {
+      // 1) 页面画布节点上的 Path2D（真曲线）
+      if (path) {
+        ctx.save();
+        const op = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
+        if (op < 1) ctx.globalAlpha *= op;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = stroke.width / this.canvasWidth * 256;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        let ok = false;
+        try { ctx.stroke(path); ok = true; } catch (e) { ok = false; }
+        ctx.restore();
+        if (ok) return;
+      }
+      // 2) 离屏画布（未绑定 Path2D）或 Path2D 不可用：把 d 回放到当前路径再描边
+      if (hasD) {
+        ctx.save();
+        const op = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
+        if (op < 1) ctx.globalAlpha *= op;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = stroke.width / this.canvasWidth * 256;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        let ok = false;
+        if (tracePathToCtx(ctx, stroke)) {
+          try { ctx.stroke(); ok = true; } catch (e) { ok = false; }
+        }
+        ctx.restore();
+        if (ok) return;
+      }
       if (points.length < 2) return;
     }
 
@@ -563,23 +584,28 @@ Page({
     const p = typeof progress === 'number' ? progress : 1;
     if (p <= 0) return;
     const pts = stroke.points || [];
+    const hasD = typeof stroke.d === 'string' && stroke.d !== '';
     ctx.save();
     const op = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
     if (op < 1) ctx.globalAlpha *= op;
     if (p < 1) ctx.globalAlpha *= p; // 淡入：由浅变深（与 web 端同口径）
     ctx.fillStyle = color;
-    ctx.beginPath();
-    if (pts.length >= 3) {
+    let path = null;
+    try { path = getStrokePath(ctx, stroke); } catch (e) { path = null; }
+    let done = false;
+    if (path) {
+      try { done = fillStrokePath(ctx, path, stroke.fillRule); } catch (e) { done = false; }
+    }
+    if (!done && hasD) {
+      try { done = fillTracedPath(ctx, stroke, stroke.fillRule); } catch (e) { done = false; }
+    }
+    if (!done && pts.length >= 3) {
+      ctx.beginPath();
       ctx.moveTo(pts[0][0], pts[0][1]);
       for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
       ctx.closePath();
+      ctx.fill();
     }
-    let path = null;
-    try { path = getStrokePath(ctx, stroke); } catch (e) { path = null; }
-    try {
-      if (path) fillStrokePath(ctx, path, stroke.fillRule);
-      else if (pts.length >= 3) ctx.fill();
-    } catch (e) { /* ignore */ }
     ctx.restore();
   },
 
@@ -611,12 +637,16 @@ Page({
     ctx.globalAlpha = op;
     let path = null;
     try { path = getStrokePath(ctx, stroke); } catch (e) { path = null; }
+    const rule = stroke.fillRule === 'evenodd' ? 'evenodd' : 'nonzero';
     ctx.save();
+    let clipped = false;
     if (path) {
-      try { ctx.clip(path, stroke.fillRule === 'evenodd' ? 'evenodd' : 'nonzero'); }
-      catch (e) { path = null; }
+      try { ctx.clip(path, rule); clipped = true; } catch (e) { clipped = false; }
     }
-    if (!path) {
+    if (!clipped && typeof stroke.d === 'string' && stroke.d !== '') {
+      try { clipped = clipTracedPath(ctx, stroke, stroke.fillRule); } catch (e) { clipped = false; }
+    }
+    if (!clipped) {
       ctx.beginPath();
       ctx.moveTo(pts[0][0], pts[0][1]);
       for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
@@ -1023,7 +1053,7 @@ Page({
       if (!canvas) return '';
       this._thumbCanvas = canvas;
     }
-    const ctx = bindCanvas(canvas.getContext('2d'), canvas);
+    const ctx = canvas.getContext('2d');
     if (!ctx) return '';
 
     // 包围盒
@@ -1274,7 +1304,7 @@ Page({
     if (!sceneCanvas) return { ok: false, reason: '创建2D画布返回空' };
 
     let sceneCtx = null;
-    try { sceneCtx = bindCanvas(sceneCanvas.getContext('2d'), sceneCanvas); } catch (e) { sceneCtx = null; }
+    try { sceneCtx = sceneCanvas.getContext('2d'); } catch (e) { sceneCtx = null; }
     if (!sceneCtx) return { ok: false, reason: '2D上下文创建失败' };
 
     // 2) WebGL 录制画布：必须走旧版签名，绝不能传 {type:'2d'}
@@ -1840,7 +1870,7 @@ Page({
     const stepLengths = drawing.steps.map(st => getStepLength(st.strokes, bs));
 
     const fillLayer = this.createLayer();
-    const fillCtx = bindCanvas(fillLayer.getContext('2d'), fillLayer);
+    const fillCtx = fillLayer.getContext('2d');
     fillCtx.fillStyle = '#FFFFFF';
     fillCtx.fillRect(0, 0, this.canvasWidth, this.canvasHeight);
 
@@ -1867,9 +1897,9 @@ Page({
       fillLayer: fillLayer,
       fillLayerCtx: fillCtx,
       lineLayer: lineLayer,
-      lineLayerCtx: bindCanvas(lineLayer.getContext('2d'), lineLayer),
+      lineLayerCtx: lineLayer.getContext('2d'),
       userLayer: userLayer,
-      userLayerCtx: bindCanvas(userLayer.getContext('2d'), userLayer)
+      userLayerCtx: userLayer.getContext('2d')
     };
 
     this._recSpeed = this.data.speed;

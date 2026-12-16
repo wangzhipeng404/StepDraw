@@ -78,16 +78,17 @@ function getStepLength(strokes, baseSpeed) {
 function renderPatternFillStroke(ctx, stroke) {
   const color = stroke.fill || stroke.color;
   if (!color || color === 'none') return;
-  const path = getStrokePath(ctx, stroke);
-  if (path) {
-    ctx.fillStyle = color;
-    if (fillStrokePath(ctx, path, stroke.fillRule)) return;
-    // Path2D 填充失败（个别基础库）-> 回退 points 多边形，保证不丢画面
-    if (!Array.isArray(stroke.points) || stroke.points.length < 3) return;
-  } else if (!Array.isArray(stroke.points) || stroke.points.length < 3) {
-    return;
-  }
   ctx.fillStyle = color;
+  let path = null;
+  try { path = getStrokePath(ctx, stroke); } catch (e) { path = null; }
+  if (path) {
+    try { if (fillStrokePath(ctx, path, stroke.fillRule)) return; } catch (e) { /* 继续降级 */ }
+  }
+  // Path2D 不可用（离屏画布 / 个别基础库）：把 d 回放到当前路径按 fillRule 填充，保留 evenodd 挖洞
+  if (typeof stroke.d === 'string' && stroke.d) {
+    try { if (fillTracedPath(ctx, stroke, stroke.fillRule)) return; } catch (e) { /* 回退 points */ }
+  }
+  if (!Array.isArray(stroke.points) || stroke.points.length < 3) return;
   ctx.beginPath();
   ctx.moveTo(stroke.points[0][0], stroke.points[0][1]);
   for (let i = 1; i < stroke.points.length; i++) {
@@ -157,10 +158,16 @@ function renderPatternFillStrokeWithProgress(ctx, stroke, progress) {
   ctx.globalAlpha *= op;
   if (p < 1) ctx.globalAlpha *= p; // 淡入
   ctx.fillStyle = color;
-  const path = getStrokePath(ctx, stroke);
+  let path = null;
+  try { path = getStrokePath(ctx, stroke); } catch (e) { path = null; }
+  let done = false;
   if (path) {
-    fillStrokePath(ctx, path, stroke.fillRule);
-  } else {
+    try { done = fillStrokePath(ctx, path, stroke.fillRule); } catch (e) { done = false; }
+  }
+  if (!done && typeof stroke.d === 'string' && stroke.d) {
+    try { done = fillTracedPath(ctx, stroke, stroke.fillRule); } catch (e) { done = false; }
+  }
+  if (!done) {
     const pts = stroke.points || [];
     if (pts.length >= 3) {
       ctx.beginPath();
@@ -200,12 +207,16 @@ function renderPatternFillStrokeWithSweep(ctx, stroke, progress) {
   ctx.globalAlpha = op;
   let path = null;
   try { path = getStrokePath(ctx, stroke); } catch (e) { path = null; }
+  const rule = stroke.fillRule === 'evenodd' ? 'evenodd' : 'nonzero';
   ctx.save();
+  let clipped = false;
   if (path) {
-    try { ctx.clip(path, stroke.fillRule === 'evenodd' ? 'evenodd' : 'nonzero'); }
-    catch (e) { path = null; }
+    try { ctx.clip(path, rule); clipped = true; } catch (e) { clipped = false; }
   }
-  if (!path) {
+  if (!clipped && typeof stroke.d === 'string' && stroke.d) {
+    try { clipped = clipTracedPath(ctx, stroke, stroke.fillRule); } catch (e) { clipped = false; }
+  }
+  if (!clipped) {
     ctx.beginPath();
     ctx.moveTo(pts[0][0], pts[0][1]);
     for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
@@ -245,7 +256,7 @@ function withAlpha(hex, alpha) {
 const config = require('../../config');
 const { floodFill, isPointInMask, tintMask, lassoFill } = require('../../utils/fill');
 const { convertImage } = require('../../utils/imageConvert');
-const { getStrokePath, fillStrokePath, bindCanvas } = require('../../utils/strokePath');
+const { getStrokePath, fillStrokePath, bindCanvas, tracePathToCtx, fillTracedPath, clipTracedPath } = require('../../utils/strokePath');
 const { request } = require('../../utils/request');
 
 Page({
@@ -668,7 +679,7 @@ Page({
     const { scale, offsetX, offsetY } = this.getTransform();
 
     const cache = this.createLayer();
-    const ctx = bindCanvas(cache.getContext('2d'), cache);
+    const ctx = cache.getContext('2d');
     ctx.save();
     ctx.translate(offsetX, offsetY);
     ctx.scale(scale, scale);
@@ -702,7 +713,7 @@ Page({
     const { scale, offsetX, offsetY } = this.getTransform();
 
     const cache = this.createLayer();
-    const ctx = bindCanvas(cache.getContext('2d'), cache);
+    const ctx = cache.getContext('2d');
     ctx.save();
     ctx.translate(offsetX, offsetY);
     ctx.scale(scale, scale);
@@ -1135,7 +1146,7 @@ onCategoryTap(e) {
   // 按 fill.key 缓存上色结果（同 show 页 _fillTintCache），整层重建只需 drawImage。
   rebuildFillCache() {
     const cache = this.createLayer();
-    const ctx = bindCanvas(cache.getContext('2d'), cache);
+    const ctx = cache.getContext('2d');
     if (!this._fillTintCache) this._fillTintCache = {};
     for (const a of this.userActions) {
       if (a.kind === 'fill') {
@@ -1153,7 +1164,7 @@ onCategoryTap(e) {
   // 重建"用户笔画"离屏缓存（画在图案线条之上；撤销/清除/完成一笔时调用）
   rebuildStrokeCache() {
     const cache = this.createLayer();
-    const ctx = bindCanvas(cache.getContext('2d'), cache);
+    const ctx = cache.getContext('2d');
     for (const a of this.userActions) {
       if (a.kind === 'stroke') this.drawUserStroke(ctx, a.stroke);
     }
@@ -1169,7 +1180,7 @@ onCategoryTap(e) {
     if (!drawing) return null;
     const { scale, offsetX, offsetY } = this.getTransform();
     const under = this.createLayer();
-    const ctx = bindCanvas(under.getContext('2d'), under);
+    const ctx = under.getContext('2d');
     if (!ctx) return null;
 
     // 前序步骤：完整画浓（作为墙）
@@ -1239,7 +1250,7 @@ onCategoryTap(e) {
     if (probeX < 0 || probeY < 0 || probeX >= w || probeY >= h) return null;
 
     const probe = this.createLayer();
-    const ctx = bindCanvas(probe.getContext('2d'), probe);
+    const ctx = probe.getContext('2d');
     if (!ctx) return null;
 
     // 画一条线后采样探针像素：alpha ≥ 60 视为命中（兼容 marker/brush 半透明核心）
@@ -1354,7 +1365,7 @@ onCategoryTap(e) {
     if (probeX < 0 || probeY < 0 || probeX >= w || probeY >= h) return -1;
 
     const probe = this.createLayer();
-    const ctx = bindCanvas(probe.getContext('2d'), probe);
+    const ctx = probe.getContext('2d');
     if (!ctx) return -1;
 
     const probeHit = (draw) => {
@@ -1506,7 +1517,7 @@ onCategoryTap(e) {
     if (probeX < 0 || probeY < 0 || probeX >= w || probeY >= h) return;
 
     const probe = this.createLayer();
-    const ctx = bindCanvas(probe.getContext('2d'), probe);
+    const ctx = probe.getContext('2d');
     if (!ctx) return;
 
     // 与屏幕同层次合成：底层 -> 中层 -> 顶层。
@@ -1575,31 +1586,51 @@ onCategoryTap(e) {
   drawStroke(ctx, stroke, progress, color, isCurrent, userScale) {
     if (!stroke || isEraseStroke(stroke)) return;
     const points = Array.isArray(stroke.points) ? stroke.points : [];
-    const path = getStrokePath(ctx, stroke);
-    if (points.length < 2 && !path) return;
+    let path = null;
+    try { path = getStrokePath(ctx, stroke); } catch (e) { path = null; }
+    const hasD = typeof stroke.d === 'string' && stroke.d !== '';
+    if (points.length < 2 && !path && !hasD) return;
 
     // 原生 SVG 路径（新格式 d）：Path2D 直接吃真曲线。
     // progress=1 时整条 stroke(path)；progress<1 走 points 折线前缀
-    // （同 web 端 renderStroke 的取舍）。stroke(path) 个别基础库若抛错，
-    // 回退 points 折线整条画（不 return、落到下方），保证这条笔不丢。
-    if (path && progress >= 1) {
-      ctx.save();
-      const opacity = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
-      if (opacity < 1) ctx.globalAlpha *= opacity;
-      ctx.strokeStyle = color;
-      const isUserStroke = stroke.color !== undefined;
-      ctx.lineWidth = isUserStroke ? stroke.width / userScale : stroke.width / this.canvasWidth * 256;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      let ok = false;
-      try {
-        ctx.stroke(path);
-        ok = true;
-      } catch (e) {
-        ok = false;
+    // （同 web 端 renderStroke 的取舍）。Path2D 不可用（离屏画布 / 个别基础库）时
+    // 先把 d 回放到当前 ctx 路径再 stroke()，仍失败才回退 points 折线。
+    if (progress >= 1) {
+      if (path) {
+        ctx.save();
+        const opacity = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
+        if (opacity < 1) ctx.globalAlpha *= opacity;
+        ctx.strokeStyle = color;
+        const isUserStroke = stroke.color !== undefined;
+        ctx.lineWidth = isUserStroke ? stroke.width / userScale : stroke.width / this.canvasWidth * 256;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        let ok = false;
+        try {
+          ctx.stroke(path);
+          ok = true;
+        } catch (e) {
+          ok = false;
+        }
+        ctx.restore();
+        if (ok) return;
       }
-      ctx.restore();
-      if (ok) return;
+      if (hasD) {
+        ctx.save();
+        const opacity = typeof stroke.opacity === 'number' ? stroke.opacity : 1;
+        if (opacity < 1) ctx.globalAlpha *= opacity;
+        ctx.strokeStyle = color;
+        const isUserStroke = stroke.color !== undefined;
+        ctx.lineWidth = isUserStroke ? stroke.width / userScale : stroke.width / this.canvasWidth * 256;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        let ok = false;
+        if (tracePathToCtx(ctx, stroke)) {
+          try { ctx.stroke(); ok = true; } catch (e) { ok = false; }
+        }
+        ctx.restore();
+        if (ok) return;
+      }
       if (points.length < 2) return;
     }
 
@@ -2241,7 +2272,7 @@ onCategoryTap(e) {
       this.rebuildStrokeCache();
       return;
     }
-    const ctx = bindCanvas(cache.getContext('2d'), cache);
+    const ctx = cache.getContext('2d');
     ctx.save();
     this.drawUserStroke(ctx, action.stroke);
     ctx.restore();
@@ -2504,7 +2535,7 @@ onCategoryTap(e) {
           width: this.canvasWidth,
           height: this.canvasHeight
         });
-        const offscreenCtx = bindCanvas(offscreenCanvas.getContext('2d'), offscreenCanvas);
+        const offscreenCtx = offscreenCanvas.getContext('2d');
 
         // 填充白色背景
         offscreenCtx.fillStyle = '#FFFFFF';
