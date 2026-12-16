@@ -171,6 +171,34 @@ const { tintMask } = require('../../utils/fill');
 const { getStrokePath, fillStrokePath, bindCanvas, tracePathToCtx, fillTracedPath, clipTracedPath } = require('../../utils/strokePath');
 const { request } = require('../../utils/request');
 
+// 录制字幕排版：底部固定留出字幕区，图案整体等比缩到上方区域，避免文字压图案。
+const REC_TIP_FONT_DIV = 20;
+const REC_TIP_MAX_W_RATIO = 0.86;
+const REC_TIP_LINE_H_RATIO = 1.32;
+
+function measureRecTip(ctx, text, w) {
+  const baseSize = Math.max(12, Math.round(w / REC_TIP_FONT_DIV));
+  const maxW = w * REC_TIP_MAX_W_RATIO;
+  ctx.font = '500 ' + baseSize + 'px sans-serif';
+  if (ctx.measureText(text).width <= maxW) {
+    const lineH = Math.round(baseSize * REC_TIP_LINE_H_RATIO);
+    return { lines: [text], size: baseSize, lineH: lineH, height: lineH };
+  }
+  const mid = Math.ceil(text.length / 2);
+  const l1 = text.slice(0, mid), l2 = text.slice(mid);
+  const maxLine = Math.max(ctx.measureText(l1).width, ctx.measureText(l2).width, 1);
+  const size = Math.max(10, Math.round(baseSize * Math.max(0.6, maxW / maxLine)));
+  const lineH = Math.round(size * REC_TIP_LINE_H_RATIO);
+  return { lines: [l1, l2], size: size, lineH: lineH, height: lineH * 2 };
+}
+
+function recTipFooterHeight(w, maxLines) {
+  const baseSize = Math.max(12, Math.round(w / REC_TIP_FONT_DIV));
+  const lineH = baseSize * REC_TIP_LINE_H_RATIO;
+  const gap = Math.max(8, Math.round(w * 0.025));
+  return Math.ceil(lineH * maxLines + gap);
+}
+
 Page({
   data: {
     drawing: null,
@@ -1420,47 +1448,38 @@ Page({
     return '';
   },
 
-  // 字幕：画布底部中间，白底圆角胶囊 + 居中文字，长文本自动缩小字号换行（最多两行）
+  // 预计算所有步骤字幕的最大行数（含"你的作品"），保证录制全程图案区域大小不变。
+  _calcRecTipMaxLines(ctx, w) {
+    const drawing = this.data.drawing;
+    const texts = ['你的作品'];
+    if (drawing && drawing.steps) {
+      for (let i = 0; i < drawing.steps.length; i++) {
+        const st = drawing.steps[i];
+        if (st && st.tip) texts.push(String(st.tip));
+      }
+    }
+    let maxLines = 1;
+    ctx.save();
+    for (let i = 0; i < texts.length; i++) {
+      const info = measureRecTip(ctx, texts[i], w);
+      if (info.lines.length > maxLines) maxLines = info.lines.length;
+    }
+    ctx.restore();
+    return maxLines;
+  },
+
+  // 字幕：底部独立留白区居中显示（白底不再压图案，无需胶囊底），长文本自动缩小字号换行（最多两行）
   _drawRecordTip(ctx, text, w, h) {
     if (!text) return;
-    const size = Math.round(w / 16);
     ctx.save();
-    ctx.font = '500 ' + size + 'px sans-serif';
+    const info = measureRecTip(ctx, text, w);
+    ctx.font = '500 ' + info.size + 'px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const maxW = w * 0.82;
-    let lines = [text];
-    if (ctx.measureText(text).width > maxW) {
-      const mid = Math.ceil(text.length / 2);
-      const l1 = text.slice(0, mid);
-      const l2 = text.slice(mid);
-      const shrink = Math.max(0.6, maxW / Math.max(ctx.measureText(l1).width, ctx.measureText(l2).width));
-      ctx.font = '500 ' + Math.round(size * shrink) + 'px sans-serif';
-      lines = [l1, l2];
-    }
-    const lineH = size * 1.4;
-    const boxW = Math.min(maxW, Math.max(
-      ctx.measureText(lines[0]).width,
-      ctx.measureText(lines[1] || '').width
-    ) + size * 1.6);
-    const boxH = lineH * lines.length + size * 0.6;
-    const boxX = (w - boxW) / 2;
-    // 底部留白 size*0.4（原 size*0.8）：略下移，让字幕落到图案最低线条之下、不压线
-    const boxY = h - boxH - size * 0.4;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-    const r = boxH / 2;
-    ctx.beginPath();
-    ctx.moveTo(boxX + r, boxY);
-    ctx.arcTo(boxX + boxW, boxY, boxX + boxW, boxY + boxH, r);
-    ctx.arcTo(boxX + boxW, boxY + boxH, boxX, boxY + boxH, r);
-    ctx.arcTo(boxX, boxY + boxH, boxX, boxY, r);
-    ctx.arcTo(boxX, boxY, boxX + boxW, boxY, r);
-    ctx.closePath();
-    ctx.fill();
     ctx.fillStyle = '#333';
-    const midY = boxY + boxH / 2;
-    for (let i = 0; i < lines.length; i++) {
-      ctx.fillText(lines[i], w / 2, midY + (i - (lines.length - 1) / 2) * lineH);
+    const midY = h - info.height / 2;
+    for (let i = 0; i < info.lines.length; i++) {
+      ctx.fillText(info.lines[i], w / 2, midY + (i - (info.lines.length - 1) / 2) * info.lineH);
     }
     ctx.restore();
   },
@@ -1473,11 +1492,27 @@ Page({
     const h = m.height;
     const drawing = this.data.drawing;
 
+    // 字幕开启时底部留出字幕区：图案内容（缓存层 + 当前动画 + 用户笔迹）统一等比缩小并上移。
+    if (sim._tipMaxLines == null) sim._tipMaxLines = this._calcRecTipMaxLines(ctx, w);
+    let contentScale = 1;
+    let contentX = 0;
+    let contentY = 0;
+    if (this.data.recShowTip) {
+      const footerH = recTipFooterHeight(w, sim._tipMaxLines);
+      const usable = Math.max(1, h - footerH);
+      contentScale = usable / h;
+      contentX = (w - w * contentScale) / 2;
+    }
+
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, w, h);
 
-    ctx.setTransform(1, 0, 0, 1, -this._recShiftX, -this._recShiftY);
+    ctx.setTransform(
+      contentScale, 0, 0, contentScale,
+      contentX - contentScale * this._recShiftX,
+      contentY - contentScale * this._recShiftY
+    );
     ctx.drawImage(sim.fillLayer, 0, 0);
     ctx.drawImage(sim.lineLayer, 0, 0);
 
