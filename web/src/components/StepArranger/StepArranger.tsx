@@ -25,7 +25,7 @@ import type { Drawing, Step, Stroke } from '../../types';
 import { loadDrawing } from '../../data/drawings';
 import {
   applyViewTransform, toImagePoint, zoomAnchored, getTransform,
-  isPatternFillStroke, renderPatternFillStroke, renderStroke,
+  isPatternFillStroke, isEraseStroke, collectErasedIds, renderPatternFillStroke, renderStroke,
   getStrokePlayLength, calculateStrokeLengths, downloadBlob, IDENTITY_VIEW, PLAY_STROKE_COLOR,
   adaptiveBaseSpeed, PLAY_SPEED_STEPS
 } from '../../utils/canvas';
@@ -56,6 +56,7 @@ function stepBBoxViewBox(step: Step): { minX: number; minY: number; maxX: number
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   let has = false;
   for (const st of step.strokes) {
+    if (!st || isEraseStroke(st) || !Array.isArray(st.points)) continue;
     for (const [x, y] of st.points) {
       if (!isFinite(x) || !isFinite(y)) continue;
       has = true;
@@ -89,12 +90,14 @@ function stepIntersectsBBox(
 
 // 折线轨迹（不 beginPath 不 stroke，调用方控制）
 function tracePoints(ctx: CanvasRenderingContext2D, points: [number, number][]): void {
+  if (!points || points.length === 0) return;
   ctx.moveTo(points[0][0], points[0][1]);
   for (let i = 1; i < points.length; i++) ctx.lineTo(points[i][0], points[i][1]);
 }
 
 // 封闭多边形轨迹
 function polyPoints(ctx: CanvasRenderingContext2D, points: [number, number][]): void {
+  if (!points || points.length === 0) return;
   ctx.moveTo(points[0][0], points[0][1]);
   for (let i = 1; i < points.length; i++) ctx.lineTo(points[i][0], points[i][1]);
   ctx.closePath();
@@ -164,12 +167,14 @@ function renderPlayFrame(
   strokeIdxOf: (stepIdx: number) => number[]
 ): void {
   if (play.step < 0) return;
+  const erased = collectErasedIds(drawing, play.step);
   // 已播完的步
   for (let i = 0; i < play.step && i < order.length; i++) {
     const step = drawing.steps[order[i]];
     if (!step) continue;
     for (const si of strokeIdxOf(order[i])) {
       const st = step.strokes[si];
+      if (!st || isEraseStroke(st) || (st.id && erased.has(st.id))) continue;
       if (isPatternFillStroke(st)) { if (playFills) renderPatternFillStroke(ctx, st); continue; }
       renderStroke(ctx, st, 1, '#000', false);
     }
@@ -177,7 +182,10 @@ function renderPlayFrame(
   // 当前步：按进度生长
   const cur = drawing.steps[order[play.step]];
   if (!cur) return;
-  const strokes = strokeIdxOf(order[play.step]).map(si => cur.strokes[si]);
+  const strokes = strokeIdxOf(order[play.step])
+    .map(si => cur.strokes[si])
+    .filter(s => s && !isEraseStroke(s) && !(s.id && erased.has(s.id)));
+  if (strokes.length === 0) return;
   const lens = strokes.map(s => getStrokePlayLength(s));
   const total = lens.reduce((a, b) => a + b, 0);
   if (play.progress >= 1) {
@@ -257,13 +265,14 @@ function StepThumb({ step, strokeOrder }: { step: Step; strokeOrder?: number[] }
     const sIdxs = strokeOrder ?? step.strokes.map((_, i) => i);
     for (const si of sIdxs) {
       const st = step.strokes[si];
+      if (!st || isEraseStroke(st)) continue;
       if (isPatternFillStroke(st)) {
         renderPatternFillStroke(ctx, st);
       } else {
         ctx.strokeStyle = '#333';
         ctx.lineWidth = Math.max(0.5, st.width || 1);
         ctx.beginPath();
-        tracePoints(ctx, st.points);
+        tracePoints(ctx, st.points || []);
         ctx.stroke();
       }
     }
@@ -529,9 +538,9 @@ export function StepArranger() {
     const order = strokeOrders[stepIdx] ?? step.strokes.map((_, i) => i);
     const from = order[pos];
     const st = step.strokes[from];
-    if (!st || isPatternFillStroke(st)) return;
+    if (!st || isPatternFillStroke(st) || isEraseStroke(st)) return;
     const pts = st.points;
-    if (!pts || pts.length < 2) return;
+    if (!Array.isArray(pts) || pts.length < 2) return;
     const t = Math.max(0.01, Math.min(0.99, ratio));
     const { si, cut } = pointAtRatio(pts, t);
     const p1: [number, number][] = pts.slice(0, si).concat([cut]);
@@ -556,7 +565,7 @@ export function StepArranger() {
     if (!step) return 0.5;
     const order = strokeOrders[stepIdx] ?? step.strokes.map((_, i) => i);
     const st = step.strokes[order[pos]];
-    if (!st) return 0.5;
+    if (!st || isEraseStroke(st) || !Array.isArray(st.points)) return 0.5;
     const mp = maxTurnPoint(st.points);
     return mp ? mp.ratio : 0.5;
   };
@@ -625,13 +634,14 @@ export function StepArranger() {
     const order = strokeOrders[stepIdx] ?? step.strokes.map((_, i) => i);
     const from = order[pos];
     const st = step.strokes[from];
-    if (!st || isPatternFillStroke(st)) return;
+    if (!st || isPatternFillStroke(st) || isEraseStroke(st)) return;
     const pts = st.points;
-    if (!pts || pts.length < 2) return;
+    if (!Array.isArray(pts) || pts.length < 2) return;
     const newPts: [number, number][] = pts.map(p => p).reverse();
     const nextStroke: Stroke = {
       width: st.width, color: st.color, fill: st.fill, type: st.type,
       opacity: st.opacity, fillRule: st.fillRule, length: st.length, points: newPts,
+      ...(st.id ? { id: st.id } : {}),
     };
     const newOrder = order.map((f, p) => (p === pos ? { from: f, stroke: nextStroke } : { from: f, stroke: step.strokes[f] }));
     rebuildStepStrokes(stepIdx, newOrder);
@@ -643,8 +653,11 @@ export function StepArranger() {
     const pickedPos = order.map((f, p) => (mergeSel.has(`${stepIdx}:${f}`) ? p : -1)).filter(p => p >= 0);
     if (pickedPos.length < 2) return;
     const picked = pickedPos.map(p => order[p]);
-    // 全为普通线条才可合并（任一是填色块则不合并）
-    if (picked.some(f => isPatternFillStroke(step.strokes[f]))) return;
+    // 全为普通线条才可合并（任一是填色块/擦除笔画则不合并）
+    if (picked.some(f => {
+      const s = step.strokes[f];
+      return !s || isPatternFillStroke(s) || isEraseStroke(s);
+    })) return;
     const first = step.strokes[picked[0]];
     const mergedPts: [number, number][] = [];
     picked.forEach(f => {
@@ -878,6 +891,7 @@ export function StepArranger() {
       applyViewTransform(ctx, dpr, cssW, cssH, viewRef.current);
 
       const t = getTransform({ cssW, cssH }, d);
+      const erasedAll = collectErasedIds(d, d.steps.length - 1);
       ctx.save();
       ctx.translate(t.offsetX, t.offsetY);
       ctx.scale(t.scale, t.scale);
@@ -893,6 +907,7 @@ export function StepArranger() {
           const step = d.steps[i];
           for (const si of strokeIdxOf(i)) {
             const st = step.strokes[si];
+            if (!st || isEraseStroke(st) || (st.id && erasedAll.has(st.id))) continue;
             if (isPatternFillStroke(st)) { if (playFillsRef.current) renderPatternFillStroke(ctx, st); }
             else renderStroke(ctx, st, 1, '#333', false);
           }
@@ -912,6 +927,7 @@ export function StepArranger() {
           if (!step) continue;
           for (const si of strokeIdxOf(idx)) {
             const st = step.strokes[si];
+            if (!st || isEraseStroke(st) || (st.id && erasedAll.has(st.id))) continue;
             if (isPatternFillStroke(st)) { if (playFillsRef.current) renderPatternFillStroke(ctx, st); }
             else renderStroke(ctx, st, 1, '#000', false);
           }
@@ -933,9 +949,11 @@ export function StepArranger() {
 
       // 3) 高亮：单笔画高亮（笔画列表点击/悬停）> 选中（点击保持）> 悬停（临时），红色 + 外发光
       const drawStrokeHl = (st: Stroke) => {
+        if (!st || isEraseStroke(st) || !Array.isArray(st.points) || st.points.length === 0) return;
+        const pts = st.points;
         if (isPatternFillStroke(st)) {
           ctx.beginPath();
-          polyPoints(ctx, st.points);
+          polyPoints(ctx, pts);
           ctx.globalAlpha = 0.4;
           ctx.fillStyle = '#E53935';
           ctx.fill();
@@ -945,7 +963,7 @@ export function StepArranger() {
           ctx.stroke();
         } else {
           ctx.beginPath();
-          tracePoints(ctx, st.points);
+          tracePoints(ctx, pts);
           // 先宽后窄描同一轨迹 = 外发光，高亮在实线之上也看得清
           ctx.globalAlpha = 0.3;
           ctx.lineWidth = st.width + 4;

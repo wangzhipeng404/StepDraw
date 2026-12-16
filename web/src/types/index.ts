@@ -28,6 +28,13 @@ export interface Stroke {
   color?: string;
   fill?: string;
   type?: string;
+  // 可选（分步教程"画了又擦"的辅助线擦除操作）：
+  // id = 本笔画唯一标识（线稿笔画）；
+  // type === 'erase' 为擦除笔画，本身无几何，targetId 指向被擦线的 id，
+  // targetStep 为被擦线首现步号（1-based）。回放时按 targetId 移除对应线。
+  id?: string;
+  targetId?: string;
+  targetStep?: number;
   // 可选（新格式，convert_cocomaterial.py 生成）：
   // d = 原生 SVG path 指令串（真实曲线，渲染/填充优先用它）；
   // length = 该路径的总长度（转换器预计算，d 笔画的生长速度/步长基准；缺省回退 points 弧长）；

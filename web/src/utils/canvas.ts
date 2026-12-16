@@ -211,6 +211,31 @@ export function isPatternFillStroke(stroke: Stroke | undefined): boolean {
     && stroke.fill !== 'none';
 }
 
+// 擦除笔画（分步教程"画了又擦"的辅助线）：type==='erase'，只带 targetId（指向被擦
+// 线的唯一 id）与 targetStep（被擦线首现步号），本身没有 points/几何，不直接画到画布。
+// 前端回放时收集已触发（所在步骤已播放到）的 erase，把对应 targetId 从当前画面移除。
+export function isEraseStroke(stroke: Stroke | undefined): boolean {
+  return !!stroke && stroke.type === 'erase';
+}
+
+// 截至 currentStep（含）为止已触发的擦除目标 id 集合：遍历步骤 0..currentStep 的
+// erase 笔画，把其 targetId 收进 Set。被擦的线在各步的渲染/拾取处按 id 命中即跳过。
+export function collectErasedIds(
+  drawing: Drawing,
+  currentStep: number
+): Set<string> {
+  const set = new Set<string>();
+  const last = Math.min(currentStep, drawing.steps.length - 1);
+  for (let i = 0; i <= last; i++) {
+    const step = drawing.steps[i];
+    if (!step) continue;
+    for (const s of step.strokes) {
+      if (isEraseStroke(s) && s.targetId) set.add(s.targetId);
+    }
+  }
+  return set;
+}
+
 // ---- 播放基础速度：按素材总弧长自适应（1x 档）----
 // 固定速度对不同素材不公平：总弧长从 16×对角线（简笔画）到 1000×对角线
 //（landspace 密排线）跨 60 多倍。固定 300u/s 时密排线刚好、简笔画就太快。
@@ -257,7 +282,7 @@ function fillFadeSeconds(stroke: Stroke): number {
 // 单条笔画的"线条弧长"（不含填色时长）。用来算基础速度：只按线条总弧长自适应，
 // 不含填色播放时长，避免"填色时长依赖 baseSpeed、baseSpeed 又依赖填色时长"的循环。
 export function getLineLength(stroke: Stroke): number {
-  if (isPatternFillStroke(stroke)) return 0;
+  if (isEraseStroke(stroke) || isPatternFillStroke(stroke)) return 0;
   if (typeof stroke.length === 'number' && stroke.length > 0) return stroke.length;
   return calculateStrokeLengths(stroke.points).totalLength;
 }
@@ -275,7 +300,7 @@ export function getFillPlayLength(stroke: Stroke, baseSpeed: number): number {
 // = 弧长（新格式优先用转换器预计算的 d 总长 stroke.length，曲线弧长比折线弦长
 // 更接近真实手感；缺省回退 points 折线弧长）。
 export function getStrokePlayLength(stroke: Stroke): number {
-  if (isPatternFillStroke(stroke)) return 0;
+  if (isEraseStroke(stroke) || isPatternFillStroke(stroke)) return 0;
   if (typeof stroke.length === 'number' && stroke.length > 0) return stroke.length;
   return calculateStrokeLengths(stroke.points).totalLength;
 }
@@ -421,7 +446,9 @@ export function renderStroke(
   color: string = '#333',
   isCurrentStroke: boolean = false
 ): void {
-  const { totalLength, segments } = calculateStrokeLengths(stroke.points);
+  if (!stroke || isEraseStroke(stroke)) return;
+  const points = Array.isArray(stroke.points) ? stroke.points : [];
+  const { totalLength, segments } = calculateStrokeLengths(points);
   const path = getStrokePath(stroke);
   if (totalLength === 0 && !path) return;
 
@@ -446,29 +473,29 @@ export function renderStroke(
       const targetLength = progress * totalLength;
       let accumulatedLength = 0;
 
-      ctx.moveTo(stroke.points[0][0], stroke.points[0][1]);
+      ctx.moveTo(points[0][0], points[0][1]);
 
-      for (let i = 1; i < stroke.points.length; i++) {
+      for (let i = 1; i < points.length; i++) {
         if (accumulatedLength + segments[i - 1] >= targetLength) {
           const remaining = targetLength - accumulatedLength;
           const segmentProgress = remaining / segments[i - 1];
-          const p0 = stroke.points[i - 1];
-          const p1 = stroke.points[i];
+          const p0 = points[i - 1];
+          const p1 = points[i];
           ctx.lineTo(
             p0[0] + (p1[0] - p0[0]) * segmentProgress,
             p0[1] + (p1[1] - p0[1]) * segmentProgress
           );
           break;
         }
-        ctx.lineTo(stroke.points[i][0], stroke.points[i][1]);
+        ctx.lineTo(points[i][0], points[i][1]);
         accumulatedLength += segments[i - 1];
       }
     } else {
       // 已完成笔画，绘制完整（轮廓用直线连接采样点，保持原始直角；
       // 圆滑只用于用户笔画 renderUserStroke，两者不共用 tracePath）
-      ctx.moveTo(stroke.points[0][0], stroke.points[0][1]);
-      for (let i = 1; i < stroke.points.length; i++) {
-        ctx.lineTo(stroke.points[i][0], stroke.points[i][1]);
+      ctx.moveTo(points[0][0], points[0][1]);
+      for (let i = 1; i < points.length; i++) {
+        ctx.lineTo(points[i][0], points[i][1]);
       }
     }
     ctx.stroke();
@@ -803,14 +830,19 @@ function rebuildDoneCache(
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.translate(offsetX, offsetY);
   ctx.scale(scale, scale);
+  // 擦除"在其所在步骤播放到时生效"，故截至本步（含本步）已触发的 erase 都算数——
+  // 进第 N 步时该步内的擦除立即生效，前序步的被擦线在此刻就应从画面消失。
+  const erased = collectErasedIds(drawing, currentStep);
   for (let i = 0; i < currentStep; i++) {
     const step = drawing.steps[i];
     if (step) {
       for (const stroke of step.strokes) {
+        if (isEraseStroke(stroke)) continue;
         if (isPatternFillStroke(stroke)) {
           if (playFills) renderPatternFillStrokeWithOpacity(ctx, stroke);
           continue;
         }
+        if (stroke.id && erased.has(stroke.id)) continue;
         renderStroke(ctx, stroke, 1, '#000', false);
       }
     }
@@ -841,13 +873,16 @@ function rebuildOutlineCache(
   ctx.translate(offsetX, offsetY);
   ctx.scale(scale, scale);
   ctx.globalAlpha = 0.15;
+  const erased = collectErasedIds(drawing, drawing.steps.length - 1);
   for (const step of drawing.steps) {
     for (const stroke of step.strokes) {
+      if (isEraseStroke(stroke)) continue;
       if (isPatternFillStroke(stroke)) {
         // 填色步骤的引导形态 = 淡色块（playFills 关时不显示填充内容，整步不画）
         if (playFills) renderPatternFillStrokeWithOpacity(ctx, stroke);
         continue;
       }
+      if (stroke.id && erased.has(stroke.id)) continue;
       renderStroke(ctx, stroke, 1, '#333', false);
     }
   }
@@ -1243,11 +1278,14 @@ export function buildUnderlay(
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.translate(offsetX, offsetY);
   ctx.scale(scale, scale);
+  const erased = collectErasedIds(drawing, currentStep);
   for (let i = 0; i < currentStep; i++) {
     const step = drawing.steps[i];
     if (!step) continue;
     for (const stroke of step.strokes) {
+      if (isEraseStroke(stroke)) continue;
       if (isPatternFillStroke(stroke)) continue; // 填色块不是墙（同下方用户填充的注释）
+      if (stroke.id && erased.has(stroke.id)) continue;
       renderStroke(ctx, stroke, 1, '#000', false);
     }
   }
@@ -1255,12 +1293,17 @@ export function buildUnderlay(
   // 当前步骤：只画已生长的部分（与 renderCurrentStep 的进度映射一致）
   const currentStepData = drawing.steps[currentStep];
   if (currentStepData && currentStepData.strokes.length > 0 && stepProgress > 0) {
-    const progresses = getStepStrokesProgress(currentStepData.strokes, stepProgress);
-    currentStepData.strokes.forEach((stroke, i) => {
-      const p = progresses[i];
-      if (isPatternFillStroke(stroke)) return; // 填色块不是墙（同下方用户填充的注释）
-      if (p > 0) renderStroke(ctx, stroke, p, '#000', p < 1);
-    });
+    const activeStrokes = currentStepData.strokes.filter(
+      s => !isEraseStroke(s) && !(s.id && erased.has(s.id))
+    );
+    if (activeStrokes.length > 0) {
+      const progresses = getStepStrokesProgress(activeStrokes, stepProgress);
+      activeStrokes.forEach((stroke, i) => {
+        const p = progresses[i];
+        if (isPatternFillStroke(stroke)) return; // 填色块不是墙（同下方用户填充的注释）
+        if (p > 0) renderStroke(ctx, stroke, p, '#000', p < 1);
+      });
+    }
   }
 
   // 用户手绘笔画作为墙（自由线条也能围出区域）。
@@ -1493,13 +1536,17 @@ export function pickLineForRecolor(
   // 只拾取已播放的线条：前序步骤整条，当前步按 stepProgress 截取已生长部分，
   // 未播放步骤不参与（与 buildUnderlay 的墙范围一致）。
   const { scale, offsetX, offsetY } = getTransform(size, drawing);
+  const erased = collectErasedIds(drawing, currentStep);
   for (let si = Math.min(currentStep, drawing.steps.length - 1); si >= 0; si--) {
     const step = drawing.steps[si];
     if (!step) continue;
-    const progresses = si === currentStep ? getStepStrokesProgress(step.strokes, stepProgress) : null;
-    for (let li = step.strokes.length - 1; li >= 0; li--) {
-      const stroke = step.strokes[li];
-      if (!stroke || stroke.points.length < 2) continue;
+    const activeStrokes = step.strokes.filter(
+      s => s && !isEraseStroke(s) && !(s.id && erased.has(s.id))
+    );
+    const progresses = si === currentStep ? getStepStrokesProgress(activeStrokes, stepProgress) : null;
+    for (let li = activeStrokes.length - 1; li >= 0; li--) {
+      const stroke = activeStrokes[li];
+      if (!stroke.points || stroke.points.length < 2) continue;
       if (isPatternFillStroke(stroke)) continue; // 填色块不是线条，不参与改色拾取
       const p = progresses ? progresses[li] : 1;
       if (!p || p <= 0) continue; // 当前步未生长到的笔画不拾取
@@ -1614,7 +1661,12 @@ function renderCurrentStep(
 ): void {
   const currentStepData = drawing.steps[currentStep];
   if (!currentStepData || currentStepData.strokes.length === 0) return;
-  const strokes = currentStepData.strokes;
+  // 擦除笔画无几何、不参与动画；本步被擦的线（targetId 命中）也不再画出
+  const erased = collectErasedIds(drawing, currentStep);
+  const strokes = currentStepData.strokes.filter(
+    s => !isEraseStroke(s) && !(s.id && erased.has(s.id))
+  );
+  if (strokes.length === 0) return;
   const { scale, offsetX, offsetY } = getTransform(size, drawing);
 
   ctx.save();
