@@ -14,10 +14,10 @@ from PIL import Image, ImageDraw, ImageColor
 
 # ==================== 路径与 IO 配置 ====================
 # 源 SVG 文件夹路径（脚本会遍历该目录下的所有 tag 子文件夹）
-SRC_ROOT = r"C:\Users\epro\Downloads\hiroshima\painting\5000"
+SRC_ROOT = r"D:\downloads\hiroshima\cocomaterial_svg"
 
 # 转换后 JSON 和 PNG 缩略图的输出路径
-OUT_ROOT = r"C:\Users\epro\Downloads\hiroshima\painting\5000_out"
+OUT_ROOT = r"D:\downloads\hiroshima\cocomaterial_svg_out"
 
 # 是否覆盖已存在的文件：
 # 取值范围：True, False
@@ -94,6 +94,12 @@ CONVERT_STROKE_COLOR = "#606060"
 # 取值范围：浮点数，建议 2.0 ~ 6.0
 CONVERT_STROKE_WIDTH = 3.0           
 
+# 是否由填充路径派生同色描边步骤（先描边、后填充）：
+# True  = 没有自带描边的填充元素，每个子路径生成一条与填充色相同的描边笔画，
+#         排在该元素的填充步骤之前（线宽取 STROKE_WIDTH）
+# False = 只输出填充步骤
+EMIT_FILL_OUTLINE_STROKE = True
+
 
 # ==================== 缩略图生成配置 ====================
 # 缩略图生成的尺寸（像素）
@@ -141,10 +147,11 @@ def rdp(points, eps):
 
 def color_to_hex(val, default):
     if val is None: return default
-    if isinstance(val, Color): return val.hex
+    if isinstance(val, Color):
+        return val.hex if val.hex else "none"
     if isinstance(val, str):
         v = val.strip()
-        if v.lower() == "none": return "none"
+        if v.lower() == "none" or v == "": return "none"
         try: return Color(v).hex
         except Exception: return v
     return default
@@ -179,28 +186,26 @@ def extract_paths_semantic(svg_path):
 
     for element in svg.elements():
         if not isinstance(element, Shape): continue
-        
-        has_explicit_fill = 'fill' in element.values if hasattr(element, 'values') else False
-        has_explicit_stroke = 'stroke' in element.values if hasattr(element, 'values') else False
-        
+
+        attrs = element.values.get('attributes', {}) if hasattr(element, 'values') else {}
+        has_explicit_fill = ('fill' in attrs) or ('fill' in str(attrs.get('style', '')))
+
         opacity = float(element.values.get('opacity', 1.0)) if hasattr(element, 'values') else 1.0
         fill_rule = element.values.get('fill-rule', 'nonzero') if hasattr(element, 'values') else 'nonzero'
-        
+
         fill_color = "none"
         if has_explicit_fill:
             fill_color = color_to_hex(element.fill, "none")
         else:
             if not FILTER_IMPLICIT_FILL:
                 fill_color = IMPLICIT_FILL_COLOR
-                
-        stroke_color = "none"
-        if has_explicit_stroke:
-            stroke_color = color_to_hex(element.stroke, "none")
-            
+
+        stroke_color = color_to_hex(element.stroke, "none")
+
         if fill_color == "none" and stroke_color == "none": continue
-            
+
         transform = element.transform if element.transform is not None else Matrix()
-        
+
         try:
             path_obj = element if isinstance(element, Path) else Path(element)
             path_obj *= transform
@@ -215,13 +220,22 @@ def extract_paths_semantic(svg_path):
                 fill_color = "none"
                 item_width = CONVERT_STROKE_WIDTH
 
+        # 无自带描边的填充元素：用填充色派生描边（彩色线），排在填充步骤之前
+        if EMIT_FILL_OUTLINE_STROKE and fill_color != "none" and stroke_color == "none":
+            stroke_color = fill_color
+
+        fill_subpoints = []
         for sub in subpaths:
             try: sub_d = sub.d()
             except Exception: continue
-                
+
             sub_pts = []
             for seg in sub:
-                if isinstance(seg, (Move, Close)): continue
+                if isinstance(seg, Move):
+                    try: sub_pts.append([float(seg.end.x), float(seg.end.y)])
+                    except Exception: pass
+                    continue
+                if isinstance(seg, Close): continue
                 if isinstance(seg, Line):
                     try: sub_pts.append([float(seg.end.x), float(seg.end.y)])
                     except Exception: pass
@@ -248,7 +262,7 @@ def extract_paths_semantic(svg_path):
 
             is_closed = any(isinstance(seg, Close) for seg in sub) or \
                         (len(sub_pts) >= 3 and math.hypot(sub_pts[0][0] - sub_pts[-1][0], sub_pts[0][1] - sub_pts[-1][1]) < 1e-3)
-            
+
             if is_closed and fill_color != "none" and len(sub_pts) >= 3:
                 if sub_pts[0] != sub_pts[-1]:
                     sub_pts.append(sub_pts[0])
@@ -256,14 +270,37 @@ def extract_paths_semantic(svg_path):
 
             if stroke_color != "none":
                 items.append({**item_data, "type": "stroke", "color": stroke_color, "width": item_width})
-            if fill_color != "none":
-                items.append({**item_data, "type": "fill", "color": fill_color})
-                    
+            if fill_color != "none" and len(sub_pts) >= 3:
+                fill_subpoints.append(sub_pts)
+
+        # 填充必须保留整条复合路径（d 含全部子路径）交给 fillRule 挖洞；
+        # 拆成子路径单独填充会把内环（镂空）涂实，变成整块黑色。
+        if fill_color != "none" and fill_subpoints:
+            try:
+                fill_d = path_obj.d()
+                fill_length = float(path_obj.length())
+            except Exception:
+                fill_d = " ".join(sub.d() for sub in subpaths)
+                fill_length = 0.0
+            items.append({
+                "type": "fill",
+                "color": fill_color,
+                "opacity": opacity,
+                "fillRule": fill_rule,
+                "d": fill_d,
+                "length": round(fill_length, 2),
+                "subpoints": fill_subpoints
+            })
+
     return items
 
 def normalize_items(items, eps):
     all_points = []
-    for item in items: all_points.extend(item["points"])
+    for item in items:
+        if item.get("subpoints"):
+            for sp in item["subpoints"]: all_points.extend(sp)
+        else:
+            all_points.extend(item["points"])
     if not all_points: return []
     
     xs = [p[0] for p in all_points]; ys = [p[1] for p in all_points]
@@ -279,16 +316,30 @@ def normalize_items(items, eps):
 
     result = []
     for item in items:
-        norm_pts = [[round(x*scale+ox, 2), round(y*scale+oy, 2)] for x, y in item["points"]]
-        norm_pts = rdp(norm_pts, eps)
-        
-        if norm_pts:
-            dedup = [norm_pts[0]]
-            for p in norm_pts[1:]:
-                if p != dedup[-1]: dedup.append(p)
+        if item.get("subpoints"):
+            dedup = []
+            for subpts in item["subpoints"]:
+                sub_norm = [[round(x*scale+ox, 2), round(y*scale+oy, 2)] for x, y in subpts]
+                sub_norm = rdp(sub_norm, eps)
+                if not sub_norm: continue
+                sub_dedup = [sub_norm[0]]
+                for p in sub_norm[1:]:
+                    if p != sub_dedup[-1]: sub_dedup.append(p)
+                if len(sub_dedup) >= 3 and sub_dedup[0] != sub_dedup[-1]:
+                    sub_dedup.append(sub_dedup[0])
+                if len(sub_dedup) >= 3: dedup.extend(sub_dedup)
+            norm_pts = dedup
+        else:
+            norm_pts = [[round(x*scale+ox, 2), round(y*scale+oy, 2)] for x, y in item["points"]]
+            norm_pts = rdp(norm_pts, eps)
             
-            if item["type"] == "fill" and len(dedup) >= 3 and dedup[0] != dedup[-1]:
-                dedup.append(dedup[0])
+            if norm_pts:
+                dedup = [norm_pts[0]]
+                for p in norm_pts[1:]:
+                    if p != dedup[-1]: dedup.append(p)
+                
+                if item["type"] == "fill" and len(dedup) >= 3 and dedup[0] != dedup[-1]:
+                    dedup.append(dedup[0])
 
         try:
             norm_path = Path(item["d"])
@@ -299,12 +350,12 @@ def normalize_items(items, eps):
             norm_d = item.get("d", "")
             norm_length = item.get("length", 0.0)
 
-        new_item = {
-            **item, 
+        new_item = {k: v for k, v in item.items() if k != "subpoints"}
+        new_item.update({
             "points": dedup if norm_pts else [], 
             "d": norm_d,
             "length": round(norm_length, 2)
-        }
+        })
         
         if "width" in new_item and new_item["width"] is not None:
             new_item["width"] = round(new_item["width"] * scale, 2)

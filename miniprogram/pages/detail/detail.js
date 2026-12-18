@@ -1585,6 +1585,11 @@ onCategoryTap(e) {
 
   drawStroke(ctx, stroke, progress, color, isCurrent, userScale) {
     if (!stroke || isEraseStroke(stroke)) return;
+    // 彩色线：静态绘制用笔画自带颜色；当前正在生长的笔画沿用高亮色
+    const ownColor = typeof stroke.color === 'string' ? stroke.color.trim() : '';
+    if (!(isCurrent && progress < 1) && ownColor && ownColor.toLowerCase() !== 'none') {
+      color = ownColor;
+    }
     const points = Array.isArray(stroke.points) ? stroke.points : [];
     let path = null;
     try { path = getStrokePath(ctx, stroke); } catch (e) { path = null; }

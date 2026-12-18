@@ -585,6 +585,8 @@ Page({
       const st = strokes[i];
       const pts = (st && st.points) || [];
       if (pts.length < 2) continue;
+      const ownColor = st && typeof st.color === 'string' ? st.color.trim() : '';
+      ctx.strokeStyle = ownColor && ownColor.toLowerCase() !== 'none' ? ownColor : '#222';
       ctx.beginPath();
       ctx.moveTo(pts[0][0] * scale + offX, pts[0][1] * scale + offY);
       for (let j = 1; j < pts.length; j++) ctx.lineTo(pts[j][0] * scale + offX, pts[j][1] * scale + offY);
@@ -1085,6 +1087,12 @@ Page({
         else if (progress > 0) renderPatternFillStrokeWithOpacity(ctx, stroke);
       }
       return;
+    }
+
+    // 彩色线：静态绘制用笔画自带颜色；当前正在生长的笔画沿用高亮色
+    const ownColor = typeof stroke.color === 'string' ? stroke.color.trim() : '';
+    if (!(isCurrent && progress < 1) && ownColor && ownColor.toLowerCase() !== 'none') {
+      color = ownColor;
     }
 
     // 原生 SVG 路径（新格式 d）：Path2D 直接吃真曲线（抖音用 new Path2D）。

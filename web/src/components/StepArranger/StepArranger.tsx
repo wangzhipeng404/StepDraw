@@ -26,6 +26,7 @@ import { loadDrawing } from '../../data/drawings';
 import {
   applyViewTransform, toImagePoint, zoomAnchored, getTransform,
   isPatternFillStroke, isEraseStroke, collectErasedIds, renderPatternFillStroke, renderStroke,
+  resolveStrokeColor,
   getStrokePlayLength, calculateStrokeLengths, downloadBlob, IDENTITY_VIEW, PLAY_STROKE_COLOR,
   adaptiveBaseSpeed, PLAY_SPEED_STEPS
 } from '../../utils/canvas';
@@ -269,7 +270,7 @@ function StepThumb({ step, strokeOrder }: { step: Step; strokeOrder?: number[] }
       if (isPatternFillStroke(st)) {
         renderPatternFillStroke(ctx, st);
       } else {
-        ctx.strokeStyle = '#333';
+        ctx.strokeStyle = resolveStrokeColor(st, '#333');
         ctx.lineWidth = Math.max(0.5, st.width || 1);
         ctx.beginPath();
         tracePoints(ctx, st.points || []);

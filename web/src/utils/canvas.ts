@@ -439,6 +439,15 @@ function renderPatternFillStrokeWithSweep(
  *  - 旧格式（只有 points）：行为完全不变。
  * 半透明度：按 stroke.opacity（新格式）在笔画上应用后恢复。
  */
+/** 笔画自带颜色（彩色线）优先，缺失或 "none" 时回退调用方给的默认色 */
+export function resolveStrokeColor(
+  stroke: Pick<Stroke, 'color'> | null | undefined,
+  fallback: string
+): string {
+  const c = stroke && typeof stroke.color === 'string' ? stroke.color.trim() : '';
+  return c && c.toLowerCase() !== 'none' ? c : fallback;
+}
+
 export function renderStroke(
   ctx: CanvasRenderingContext2D,
   stroke: Stroke,
@@ -447,6 +456,10 @@ export function renderStroke(
   isCurrentStroke: boolean = false
 ): void {
   if (!stroke || isEraseStroke(stroke)) return;
+  // 彩色线：静态/已完成笔画用自带颜色；当前生长中的笔画沿用高亮色以保持"正在画"的提示
+  const inkColor = isCurrentStroke && progress < 1
+    ? color
+    : resolveStrokeColor(stroke, color);
   const points = Array.isArray(stroke.points) ? stroke.points : [];
   const { totalLength, segments } = calculateStrokeLengths(points);
   const path = getStrokePath(stroke);
@@ -456,7 +469,7 @@ export function renderStroke(
 
   ctx.save();
   if (opacity < 1) ctx.globalAlpha = opacity;
-  ctx.strokeStyle = color;
+  ctx.strokeStyle = inkColor;
   ctx.lineWidth = stroke.width;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';

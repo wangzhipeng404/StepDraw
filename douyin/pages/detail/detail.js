@@ -1753,6 +1753,12 @@ Page({
       return;
     }
 
+    // 彩色线：静态绘制用笔画自带颜色；当前正在生长的笔画沿用高亮色
+    const ownColor = typeof stroke.color === 'string' ? stroke.color.trim() : '';
+    if (!(isCurrent && progress < 1) && ownColor && ownColor.toLowerCase() !== 'none') {
+      color = ownColor;
+    }
+
     // 原生 SVG 路径（新格式 d）：Path2D 直接吃真曲线（抖音用 new Path2D）。
     // progress=1 时整条 stroke(path)；progress<1 走 points 折线前缀
     // （同 web 端 renderStroke 的取舍）。stroke(path) 个别基础库若抛错，
