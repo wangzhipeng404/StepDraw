@@ -35,22 +35,28 @@ DATA_DIR = "web/public/data"
 #   - 单一类别（目录本身即类别，如 featured）：点卡片直达图案列表
 #   - 多类别（目录下有子分类，如 quickdraw）：点卡片进子分类页
 GROUPS = [
+    {"id": "drawlesson",    "name": "分步教程", "emoji": "📚"},
+    {"id": "howtodraw",     "name": "涂鸦课堂", "emoji": "🎨"},
     {"id": "simple",        "name": "简笔画", "emoji": "🖊️"},
-    {"id": "painting",      "name": "油画",   "emoji": "🖌️"},
     {"id": "featured",      "name": "综合",   "emoji": "✨"},
     {"id": "ai",            "name": "AI绘画", "emoji": "🤖"},
     {"id": "linedrawer",    "name": "漫画",   "emoji": "🎭"},
     {"id": "animals",       "name": "动物",   "emoji": "🦁"},
     {"id": "plants",        "name": "植物",   "emoji": "🌿"},
     {"id": "landspace",     "name": "风景",   "emoji": "🏞️"},
+    {"id": "painting",      "name": "油画",   "emoji": "🖌️"},
     {"id": "quickdraw",     "name": "动物线稿", "emoji": "✏️"},
     {"id": "tuberlin",      "name": "万物",   "emoji": "🎪"},
     {"id": "aiposegallery", "name": "人物",   "emoji": "🧍"},
     {"id": "cocomaterial",  "name": "生活",   "emoji": "🏡"},
     {"id": "coloring",      "name": "涂色本", "emoji": "🎨"},
-    {"id": "drawlesson",    "name": "分步教程", "emoji": "📚"},
-    {"id": "howtodraw",     "name": "涂鸦课堂", "emoji": "🎨"},
 ]
+
+# ==================== 分组内子分类优先排序 ====================
+# 指定某分组下的子分类排到最前（顺序同列表），其余仍按目录名排序
+CATEGORY_PRIORITY = {
+    "drawlesson": ["Detailed lessons"],
+}
 # ==================== 忽略的一级分组（不参与索引，留空表示不忽略） ====================
 # 填一级目录名（即 GROUPS 里的 id），命中的整个 group 会从 index.json 中移除
 IGNORED_GROUPS = [
@@ -74,7 +80,12 @@ def build():
     groups = {}
     categories = []
 
-    for entry in sorted(os.listdir(DATA_DIR)):
+    # 先按 GROUPS 配置顺序扫描，未配置的目录再按名称排序追加到末尾
+    config_order = [g["id"] for g in GROUPS]
+    entries = sorted(os.listdir(DATA_DIR))
+    entries.sort(key=lambda e: (config_order.index(e) if e in config_order else len(config_order), e))
+
+    for entry in entries:
         if entry in IGNORED_GROUPS:
             print(f"[忽略] {entry} (IGNORED_GROUPS)")
             continue
@@ -84,6 +95,8 @@ def build():
 
         subdirs = sorted(
             d for d in os.listdir(group_dir) if os.path.isdir(os.path.join(group_dir, d)))
+        priority = CATEGORY_PRIORITY.get(entry, [])
+        subdirs.sort(key=lambda d: (priority.index(d) if d in priority else len(priority), d))
 
         if subdirs:
             # 两级结构

@@ -7,6 +7,16 @@
   ],
   "groups": [
     {
+      "id": "drawlesson",
+      "name": "分步教程",
+      "emoji": "📚"
+    },
+    {
+      "id": "howtodraw",
+      "name": "涂鸦课堂",
+      "emoji": "🎨"
+    },
+    {
       "id": "simple",
       "name": "简笔画",
       "emoji": "🖊️"
@@ -40,74 +50,15 @@
       "id": "landspace",
       "name": "风景",
       "emoji": "🏞️"
-    },
-    {
-      "id": "drawlesson",
-      "name": "分步教程",
-      "emoji": "📚"
-    },
-    {
-      "id": "howtodraw",
-      "name": "涂鸦课堂",
-      "emoji": "🎨"
     }
   ],
   "categories": [
     {
-      "id": "ai/animals",
-      "name": "动物",
-      "emoji": "🐾",
-      "count": 10,
-      "dir": "ai/animals"
-    },
-    {
-      "id": "ai/anime",
-      "name": "二次元",
-      "emoji": "🌸",
-      "count": 11,
-      "dir": "ai/anime"
-    },
-    {
-      "id": "ai/buildings",
-      "name": "建筑",
-      "emoji": "🏰",
-      "count": 10,
-      "dir": "ai/buildings"
-    },
-    {
-      "id": "ai/chibi",
-      "name": "Q版头像",
+      "id": "drawlesson/Detailed lessons",
+      "name": "详细教程",
       "emoji": "",
-      "count": 6,
-      "dir": "ai/chibi"
-    },
-    {
-      "id": "ai/people",
-      "name": "人物",
-      "emoji": "🧑",
-      "count": 10,
-      "dir": "ai/people"
-    },
-    {
-      "id": "ai/plants",
-      "name": "植物",
-      "emoji": "🌿",
-      "count": 10,
-      "dir": "ai/plants"
-    },
-    {
-      "id": "ai/scenery",
-      "name": "简笔风景",
-      "emoji": "",
-      "count": 10,
-      "dir": "ai/scenery"
-    },
-    {
-      "id": "animals",
-      "name": "动物",
-      "emoji": "🦁",
-      "count": 89,
-      "dir": "animals"
+      "count": 112,
+      "dir": "drawlesson/Detailed lessons"
     },
     {
       "id": "drawlesson/Alphabet",
@@ -164,13 +115,6 @@
       "emoji": "",
       "count": 13,
       "dir": "drawlesson/Comics Movies"
-    },
-    {
-      "id": "drawlesson/Detailed lessons",
-      "name": "详细教程",
-      "emoji": "",
-      "count": 112,
-      "dir": "drawlesson/Detailed lessons"
     },
     {
       "id": "drawlesson/Digit Pals",
@@ -257,13 +201,6 @@
       "dir": "drawlesson/入门练习"
     },
     {
-      "id": "featured",
-      "name": "综合",
-      "emoji": "✨",
-      "count": 45,
-      "dir": "featured"
-    },
-    {
       "id": "howtodraw/animals",
       "name": "动物",
       "emoji": "🐾",
@@ -341,27 +278,6 @@
       "dir": "howtodraw/transport"
     },
     {
-      "id": "landspace",
-      "name": "风景",
-      "emoji": "🏞️",
-      "count": 15,
-      "dir": "landspace"
-    },
-    {
-      "id": "linedrawer",
-      "name": "漫画",
-      "emoji": "🎭",
-      "count": 182,
-      "dir": "linedrawer"
-    },
-    {
-      "id": "plants",
-      "name": "植物",
-      "emoji": "🌿",
-      "count": 45,
-      "dir": "plants"
-    },
-    {
       "id": "simple/交通工具",
       "name": "交通",
       "emoji": "",
@@ -416,6 +332,90 @@
       "emoji": "",
       "count": 66,
       "dir": "simple/食物"
+    },
+    {
+      "id": "featured",
+      "name": "综合",
+      "emoji": "✨",
+      "count": 45,
+      "dir": "featured"
+    },
+    {
+      "id": "ai/animals",
+      "name": "动物",
+      "emoji": "🐾",
+      "count": 10,
+      "dir": "ai/animals"
+    },
+    {
+      "id": "ai/anime",
+      "name": "二次元",
+      "emoji": "🌸",
+      "count": 11,
+      "dir": "ai/anime"
+    },
+    {
+      "id": "ai/buildings",
+      "name": "建筑",
+      "emoji": "🏰",
+      "count": 10,
+      "dir": "ai/buildings"
+    },
+    {
+      "id": "ai/chibi",
+      "name": "Q版头像",
+      "emoji": "",
+      "count": 6,
+      "dir": "ai/chibi"
+    },
+    {
+      "id": "ai/people",
+      "name": "人物",
+      "emoji": "🧑",
+      "count": 10,
+      "dir": "ai/people"
+    },
+    {
+      "id": "ai/plants",
+      "name": "植物",
+      "emoji": "🌿",
+      "count": 10,
+      "dir": "ai/plants"
+    },
+    {
+      "id": "ai/scenery",
+      "name": "简笔风景",
+      "emoji": "",
+      "count": 10,
+      "dir": "ai/scenery"
+    },
+    {
+      "id": "linedrawer",
+      "name": "漫画",
+      "emoji": "🎭",
+      "count": 182,
+      "dir": "linedrawer"
+    },
+    {
+      "id": "animals",
+      "name": "动物",
+      "emoji": "🦁",
+      "count": 89,
+      "dir": "animals"
+    },
+    {
+      "id": "plants",
+      "name": "植物",
+      "emoji": "🌿",
+      "count": 45,
+      "dir": "plants"
+    },
+    {
+      "id": "landspace",
+      "name": "风景",
+      "emoji": "🏞️",
+      "count": 15,
+      "dir": "landspace"
     }
   ]
 }
