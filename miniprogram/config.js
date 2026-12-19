@@ -34,6 +34,23 @@ const ICP_NUMBER = '粤ICP备2026189971号-1X';
 const ICP_VERIFY_URL = 'https://beian.miit.gov.cn/';
 
 /**
+ * 当前是否运行在开发版（微信开发者工具 / 开发版小程序）。
+ * 体验版（trial）、正式版（release）以及审核环境均返回 false。
+ * 用于仅在开发版保留「图转涂色本」上传入口，体验版/正式版隐藏。
+ * @returns {boolean}
+ */
+function isDevelopVersion() {
+  try {
+    if (typeof wx === 'undefined' || !wx.getAccountInfoSync) return false;
+    const info = wx.getAccountInfoSync();
+    const envVersion = info && info.miniProgram && info.miniProgram.envVersion;
+    return envVersion === 'develop';
+  } catch (err) {
+    return false;
+  }
+}
+
+/**
  * 获取分类索引地址
  * @returns {string}
  */
@@ -78,6 +95,7 @@ module.exports = {
   PLAY_SPEED_STEPS,
   ICP_NUMBER,
   ICP_VERIFY_URL,
+  isDevelopVersion,
   getCategoryIndexUrl,
   getCategoryUrl,
   getDrawingUrl,

@@ -497,6 +497,8 @@ Page({
   // 计算在 worker 线程执行，先显示 loading 再算，避免"点了没反应直接卡住"，也不阻塞主线程。
   // 与原图案不同：这是本地转换结果，不进服务端，也不改动 this.drawingId（分享仍指向原图案）。
   onImageToLineart() {
+    // 仅开发版允许选图上传；体验版/正式版直接拦截（入口本身也已隐藏）
+    if (!config.isDevelopVersion()) return;
     if (this.data.converting) return;
     wx.chooseImage({
       count: 1,
@@ -812,7 +814,7 @@ Page({
     const brushIcon = this.data.drawingMode ? brush.iconActive : brush.icon;
     // 粗细：圆点大小映射线宽（1px -> 20rpx, 40px -> 56rpx），自定义时加紫环
     const widthDot = Math.max(20, Math.min(56, Math.round(strokeWidth * 1.1 + 14)));
-    return [
+    const categories = [
       // 轮廓：放第一位，直接开关（不走 popover），高亮 = 当前显示轮廓
       { key: 'outline', name: '轮廓', icon: '/images/cat-solid.png', iconActive: '/images/cat-solid-active.png', active: showOutline },
       { key: 'brush', name: brush.name, icon: brushIcon, active: this.data.drawingMode },
@@ -827,11 +829,14 @@ Page({
         active: isCustomWidth
       },
       // 填色：直接开关（不走 popover），控制播放时是否出现填色步骤，高亮 = 已开启
-      { key: 'fill', name: '填色', icon: '/images/bucket.png', iconActive: '/images/bucket_active.png', active: playFills },
-      // 图转涂色本：一级入口（在"更多"左边），点它弹图选择 -> worker 提取色块/线条设为当前图案
-      { key: 'convert', name: '图转涂色本', icon: '/images/icon-image-convert.png', active: this.data.converting },
-      { key: 'more', name: '更多', text: '⋯' }
+      { key: 'fill', name: '填色', icon: '/images/bucket.png', iconActive: '/images/bucket_active.png', active: playFills }
     ];
+    // 图转涂色本：仅在开发版保留入口；体验版/正式版隐藏（避免未过审的选图上传入口对外）
+    if (config.isDevelopVersion()) {
+      categories.push({ key: 'convert', name: '图转涂色本', icon: '/images/icon-image-convert.png', active: this.data.converting });
+    }
+    categories.push({ key: 'more', name: '更多', text: '⋯' });
+    return categories;
   },
 
   // 按当前打开的环，构建环上项列表（笔 / 粗细 / 更多；颜色走独立 color-popover）
@@ -897,8 +902,9 @@ onCategoryTap(e) {
   }
 
   // 图转涂色本：弹图选择 -> worker 提取色块与线条设为当前图案（转换中不重复触发）
+  // 仅开发版开放；体验版/正式版入口已隐藏，这里再做一次兜底拦截
   if (key === 'convert') {
-    if (this.data.converting) return;
+    if (!config.isDevelopVersion() || this.data.converting) return;
     this.onImageToLineart();
     return;
   }
